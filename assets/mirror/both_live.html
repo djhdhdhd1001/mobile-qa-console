@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>实机投屏</title>
+<script>
+  // 这一页以前直连 Appium 的 4723 / 4724，只有在这台 Mac 本机上打开才连得上。
+  // 远程访问时（SSH 只转发 8899）浏览器够不到 Appium，页面就永远显示「断开」，
+  // 而且它本来也不能点按。现在统一收敛到操作台：同一套 8899 网关取图，还能直接操作。
+  // 保留 ?k= 与 ?sides=，localStorage 里的 token 同源自动带过去。
+  location.replace('/' + location.search);
+</script>
+</head>
+<body style="margin:0;padding:24px;font:14px -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif">
+  正在转到实机操作台… <a href="/">点这里</a>
+</body>
+</html>

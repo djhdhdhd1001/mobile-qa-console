@@ -1,0 +1,2700 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>实机操作台</title>
+<link rel="icon" href="data:,">
+<style>
+  :root{
+    --bg:#11161b; --panel:#171f27; --line:#26313c; --fg:#e6edf3; --dim:#8b9bab;
+    --ok:#3ecf8e; --bad:#f0546a; --accent:#5ec8c0; --warn:#f0b554;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg);color:var(--fg);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
+    display:flex;flex-direction:column;height:100%;
+  }
+  header{
+    display:flex;align-items:center;gap:12px;padding:10px 16px;flex-wrap:wrap;
+    border-bottom:1px solid var(--line);background:var(--panel);flex:none;
+  }
+  header h1{font-size:14px;font-weight:600;margin:0;letter-spacing:.02em}
+  header .hint{color:var(--dim);font-size:12px;margin-left:auto;text-align:right}
+  main{flex:1;display:flex;gap:14px;padding:14px;min-height:0}
+  /* 列内可滚动：日志面板拖高后放不下时滚这一列，别把设备画面压没 */
+  .col{flex:1;display:flex;flex-direction:column;gap:14px;min-width:0;min-height:0;overflow-y:auto}
+  @media (max-width:900px){ main{flex-direction:column;overflow:auto} }
+  /* 聚焦一端：另一列整列隐藏，画面与接口面板都占满 */
+  main.focus-ios > .col[data-colid="android"],
+  main.focus-android > .col[data-colid="ios"]{display:none}
+  /* 拖拽手柄交换两端位置 */
+  .grip{cursor:grab;color:var(--dim);font-size:14px;padding:0 2px;user-select:none;flex:none}
+  .grip:active{cursor:grabbing}
+  .col.dragging{opacity:.45}
+  .col.drop-hint{outline:2px dashed var(--accent);outline-offset:2px;border-radius:14px}
+  /* 流量面板折叠：收起后画面能放到最大 */
+  .pane.flows.folded{flex:0 0 auto;min-height:0}
+  .pane.flows.folded .flist,.pane.flows.folded .breaks,.pane.flows.folded .prules{display:none}
+  .pane{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+        display:flex;flex-direction:column;min-height:0;overflow:hidden}
+  .pane.device{flex:1.15;min-height:160px}
+  .pane.flows{flex:1;min-height:220px}
+  /* 接口面板高度拖拽：顶部手柄上拉展开看更多流量、下拉收起，双击恢复自适应 */
+  .fgrip{flex:none;height:10px;cursor:row-resize;display:flex;align-items:center;
+    justify-content:center;touch-action:none}
+  .fgrip::before{content:'';width:46px;height:3px;border-radius:999px;
+    background:var(--line);transition:background .15s}
+  .fgrip:hover::before,.fgrip:active::before{background:var(--accent)}
+  body.fresizing,body.fresizing *{cursor:row-resize!important;user-select:none!important}
+  .bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);flex:none}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex:none}
+  .dot.ok{background:var(--ok);box-shadow:0 0 8px rgba(62,207,142,.55)}
+  .dot.bad{background:var(--bad)}
+  .dot.warn{background:var(--warn);box-shadow:0 0 8px rgba(240,181,84,.5)}
+  .bar b{font-weight:600;font-size:13px}
+  .bar .sid{color:var(--dim);font-size:11px;font-family:ui-monospace,Menlo,monospace}
+  .bar .stat{margin-left:auto;color:var(--dim);font-size:11px;font-family:ui-monospace,Menlo,monospace}
+  .stage{flex:1;min-height:0;display:flex;padding:8px;position:relative;overflow:auto}
+  /* 放大后画面超出可视区，stage 内滚动查看；松手位置仍按图片实际矩形换算，不影响点按 */
+  .pane.device.kbd-on > .bar{box-shadow:inset 0 -2px 0 var(--accent)}
+  .bar .zoom{color:var(--dim);font-size:11px;font-family:ui-monospace,Menlo,monospace;min-width:38px;text-align:center;user-select:none}
+  .bar button.mini{padding:3px 7px;font-size:11px;border-radius:6px}
+  .bar button.mini.on{background:var(--accent);color:#06231f;border-color:var(--accent);font-weight:600}
+  .bar button.mini.rec.on{background:var(--bad);border-color:var(--bad);color:#fff}
+  .stage img{
+    margin:auto;max-width:100%;max-height:100%;object-fit:contain;touch-action:none;
+    cursor:crosshair;border-radius:6px;background:#000;user-select:none;-webkit-user-drag:none;
+  }
+  /* 📷 截图反馈：白色快门一闪 */
+  .stage.flash::after{content:'';position:absolute;inset:0;background:#fff;border-radius:6px;
+    pointer-events:none;animation:shutter .38s ease-out forwards}
+  @keyframes shutter{0%{opacity:.85}100%{opacity:0}}
+  .ripple{position:absolute;width:26px;height:26px;border-radius:50%;
+    border:2px solid var(--accent);transform:translate(-50%,-50%) scale(.3);
+    opacity:.9;pointer-events:none;animation:pop .45s ease-out forwards}
+  @keyframes pop{to{transform:translate(-50%,-50%) scale(1.35);opacity:0}}
+  .controls{display:flex;gap:6px;padding:8px 10px;border-top:1px solid var(--line);flex:none;flex-wrap:wrap}
+  .controls input[type=text]{
+    flex:1;min-width:110px;background:#0d1217;border:1px solid var(--line);border-radius:8px;
+    color:var(--fg);padding:7px 10px;font-size:13px;outline:none;
+  }
+  .controls input[type=text]:focus{border-color:var(--accent)}
+  button{
+    background:#20303a;border:1px solid var(--line);color:var(--fg);border-radius:8px;
+    padding:7px 11px;font-size:12px;cursor:pointer;white-space:nowrap;
+  }
+  button:hover{border-color:var(--accent);color:#fff}
+  button:active{transform:translateY(1px)}
+  button.primary{background:var(--accent);color:#06231f;border-color:var(--accent);font-weight:600}
+  button.danger{border-color:rgba(240,84,106,.55);color:#ffb9c3}
+  .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);
+    background:#0b1015;border:1px solid var(--line);border-radius:10px;padding:9px 14px;
+    font-size:12px;color:var(--fg);opacity:0;transition:opacity .18s;pointer-events:none;max-width:80vw}
+  .toast.show{opacity:1}
+  .toast.bad{border-color:var(--bad);color:#ffd7dd}
+  /* 点 ⏺ 时的「要不要声音」询问框 */
+  .recask{position:fixed;inset:0;z-index:90;background:rgba(8,12,16,.55);
+    display:flex;align-items:center;justify-content:center}
+  .recask .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:16px 18px;max-width:380px;box-shadow:0 16px 48px rgba(0,0,0,.55)}
+  .recask h4{margin:0 0 8px;font-size:14px;color:var(--fg)}
+  .recask p{margin:0 0 14px;font-size:12px;line-height:1.65;color:var(--dim)}
+  .recask .btns{display:flex;gap:8px;justify-content:flex-end}
+  .pill{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border:1px solid var(--line);
+    border-radius:999px;font-size:12px;color:var(--dim);background:#0d1217;white-space:nowrap;transition:color .15s,border-color .15s}
+  .pill .dot{width:7px;height:7px;background:var(--dim)}
+  .pill.ok{border-color:rgba(62,207,142,.5);color:var(--ok)}
+  .pill.ok .dot{background:var(--ok);box-shadow:0 0 8px rgba(62,207,142,.55)}
+  .pill.warn{border-color:rgba(240,181,84,.5);color:var(--warn)}
+  .pill.warn .dot{background:var(--warn)}
+  .pill.bad{border-color:rgba(240,84,106,.5);color:var(--bad)}
+  .pill.bad .dot{background:var(--bad)}
+  /* 钉住：把整页搬进置顶小窗，按钮自身也跟着搬过去，用来取消 */
+  header button.pin{padding:4px 11px;font-size:12px;border-radius:999px}
+  header button.pin.on{background:var(--accent);border-color:var(--accent);color:#06231f;font-weight:600}
+  /* 钉住后原标签页只剩这块提示：内容都搬进了置顶小窗 */
+  .pinnedhint{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:8px;background:var(--bg);color:var(--dim);text-align:center;
+    font-size:13px;padding:24px}
+  .pinnedhint .big{font-size:16px;color:var(--fg)}
+  .pinnedhint p{margin:0;max-width:540px;line-height:1.75}
+  .pinnedhint button{margin-top:12px}
+  /* 钉住小窗右下角的拖动把手：拖动即调窗口大小 */
+  .pipgrip{position:fixed;right:0;bottom:0;width:34px;height:34px;cursor:nwse-resize;
+    display:none;align-items:flex-end;justify-content:flex-end;padding:0 6px 4px;z-index:95;
+    color:var(--dim);font-size:15px;user-select:none;touch-action:none;
+    background:linear-gradient(135deg,transparent 46%,rgba(62,207,142,.16) 46%,rgba(62,207,142,.16) 58%,transparent 58%),
+               linear-gradient(135deg,transparent 64%,var(--line) 64%)}
+  .pipgrip.on{display:flex}
+  .pipgrip:hover,.pipgrip.resizing{color:var(--accent);
+    background:linear-gradient(135deg,transparent 46%,rgba(62,207,142,.3) 46%,rgba(62,207,142,.3) 58%,transparent 58%)}
+  .pipsizes{display:none;gap:4px;align-items:center}
+  .pipsizes.on{display:inline-flex}
+  .pipsizes button{padding:4px 9px;font-size:11.5px;border-radius:999px}
+  .pipsizes .psz{color:var(--dim);font-size:11px;min-width:52px;text-align:center}
+
+  /* 常用测试数据抽屉：贴在输入行上方，点条目直接注入当前端的焦点输入框 */
+  .presets{display:none;flex-direction:column;border-top:1px solid var(--line);
+    background:#0c1418;max-height:38vh}
+  .presets.on{display:flex}
+  .presets .phead{display:flex;gap:6px;align-items:center;padding:6px 10px 2px;flex:none}
+  .presets .phead b{font-size:11.5px;color:var(--dim);font-weight:600;margin-right:auto}
+  .presets .phead button{padding:3px 8px;font-size:11px;border-radius:999px}
+  .presets .plist{overflow:auto;padding:2px 10px 8px;display:flex;flex-direction:column;gap:3px}
+  .presets .pitem{display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:7px;
+    cursor:pointer;border:1px solid transparent}
+  .presets .pitem:hover{background:#12202a;border-color:var(--line)}
+  .presets .pitem .pl{flex:none;font-size:11.5px;color:var(--accent);max-width:38%;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .presets .pitem .pt{flex:1;font-size:11px;color:var(--dim);overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,Menlo,monospace}
+  .presets .pitem .pdel{flex:none;padding:1px 6px;font-size:11px;border-radius:6px;opacity:.55}
+  .presets .pitem .pdel:hover{opacity:1;border-color:var(--bad);color:#ffb9c3}
+  .presets .pempty{padding:10px 4px 4px;font-size:11.5px;color:var(--dim);line-height:1.7}
+
+  /* ---- 接口流量面板 ---- */
+  .ffilter{flex:1;min-width:80px;background:#0d1217;border:1px solid var(--line);border-radius:8px;
+    color:var(--fg);padding:5px 9px;font-size:12px;outline:none;font-family:inherit}
+  .ffilter:focus{border-color:var(--accent)}
+  .fstat{color:var(--dim);font-size:11px;font-family:ui-monospace,Menlo,monospace;margin-left:auto;white-space:nowrap}
+  .fonly{display:inline-flex;align-items:center;gap:4px;color:var(--dim);font-size:11px;
+    white-space:nowrap;cursor:pointer;user-select:none}
+  .fonly input{margin:0;accent-color:var(--accent)}
+  .flist,.breaks{overflow:auto;min-height:0}
+  .flist{flex:1;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+  .fempty{padding:14px 12px;color:var(--dim);font-size:12px}
+  .fempty code{background:#0d1217;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+  .frow{display:grid;grid-template-columns:58px 38px 42px minmax(0,1fr) 56px;gap:8px;
+        padding:5px 12px;border-bottom:1px solid rgba(38,49,60,.55);cursor:pointer;white-space:nowrap}
+  .frow:hover{background:#1c2731}
+  .frow.sel{background:#22313d}
+  .frow .p{overflow:hidden;text-overflow:ellipsis}
+  .frow .t{color:var(--dim)}
+  .s2{color:var(--ok)} .s3{color:var(--warn)} .s4{color:var(--bad)} .sx{color:var(--dim)}
+  .fdetail{padding:8px 12px 12px;border-bottom:1px solid var(--line);background:#0d1217;
+           font-family:ui-monospace,Menlo,monospace;font-size:11.5px}
+  .fdetail h4{margin:8px 0 4px;font-size:11px;color:var(--dim);font-weight:600}
+  .fdetail pre{white-space:pre-wrap;word-break:break-all;margin:0;max-height:150px;overflow:auto;
+               background:#0a0f14;border:1px solid var(--line);border-radius:6px;padding:6px 8px;color:#cfe0ee}
+  .fdetail .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .fdetail .url{color:var(--accent);word-break:break-all}
+  /* 响应体：标题行（JSON/原文切换、复制 curl、复制体）+ JSON 高亮 + 底部拖动放大 */
+  .fdetail .bh4{display:flex;align-items:center;gap:6px;margin:8px 0 4px}
+  .fdetail .bh4 h4{margin:0}
+  .fdetail .bh4 .sp{flex:1}
+  .fdetail button.mini{padding:2px 7px;font-size:10.5px;border-radius:6px;background:#1b2a33;color:var(--dim)}
+  .fdetail button.mini:hover{color:#fff;border-color:var(--accent)}
+  .fdetail button.mini.on{background:var(--accent);border-color:var(--accent);color:#06231f;font-weight:600}
+  .fdetail button.mini:disabled{opacity:.45;cursor:default}
+  .fdetail .trunc{color:var(--warn);font-size:10px;border:1px solid rgba(240,181,84,.5);
+    border-radius:999px;padding:0 6px;white-space:nowrap}
+  .fdetail pre.respbody{max-height:240px}
+  .jkey{color:#7ec7ff}
+  .jstr{color:#9ad46f}
+  .jnum{color:var(--warn)}
+  .jbool{color:#c792ea}
+  .jnull{color:var(--dim)}
+  .rgrip{height:10px;cursor:row-resize;display:flex;align-items:center;justify-content:center;
+    touch-action:none;margin-top:2px}
+  .rgrip::before{content:'';width:46px;height:3px;border-radius:999px;background:var(--line);transition:background .15s}
+  .rgrip:hover::before,.rgrip:active::before{background:var(--accent)}
+  body.rresizing,body.rresizing *{cursor:row-resize!important;user-select:none!important}
+
+  /* ---- QA 工具面板（外部 QA 工具白名单脚本） ---- */
+  .pane.tools{flex:none;margin:0 14px 14px;max-height:44vh}
+  .pane.tools.folded{max-height:none}
+  .pane.tools.folded .tlist{display:none}
+  .pane.tools .bar{cursor:pointer}
+  .pane.tools .bar .thint{color:var(--dim);font-size:11px;font-family:ui-monospace,Menlo,monospace;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52vw}
+  .tlist{flex:1;overflow:auto;padding:8px 12px;display:flex;flex-direction:column;gap:8px;min-height:0}
+  .tcard{border:1px solid var(--line);border-radius:10px;background:#131b23;padding:8px 10px;flex:none}
+  .tcard.running{border-color:rgba(94,200,192,.55)}
+  .tcard .th{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .tcard .th b{font-size:12.5px;white-space:nowrap}
+  .tcard .tdesc{color:var(--dim);font-size:11.5px;flex:1;min-width:220px}
+  .tcard .tag{font-size:10.5px;border-radius:999px;padding:1px 7px;border:1px solid var(--line);
+    color:var(--dim);white-space:nowrap;flex:none}
+  .tcard .tag.read{color:var(--ok);border-color:rgba(62,207,142,.45)}
+  .tcard .tag.write{color:var(--warn);border-color:rgba(240,181,84,.55)}
+  .tcard .tag.funds{color:#ffb9c3;border-color:rgba(240,84,106,.55)}
+  .tcard .run{font-size:11px;padding:3px 9px;flex:none}
+  .tfields{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:7px}
+  .tfields label{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--dim);white-space:nowrap}
+  .tfields label.req{color:#c9d6e2}
+  .tfields label.req::after{content:'*';color:var(--warn);margin-left:-2px}
+  .tfields input[type=text],.tfields select{background:#0d1217;border:1px solid var(--line);border-radius:6px;
+    color:var(--fg);padding:4px 7px;font:11.5px ui-monospace,Menlo,monospace;outline:none}
+  .tfields input[type=text]{width:170px}
+  .tfields input[type=text]:focus,.tfields select:focus{border-color:var(--accent)}
+  .tfields input[type=checkbox]{margin:0;accent-color:var(--accent)}
+  .tcard .tcmd{margin-top:6px;color:var(--dim);font:10.5px/1.45 ui-monospace,Menlo,monospace;
+    white-space:pre-wrap;word-break:break-all}
+  .tcard .tout{display:none;margin:6px 0 0;background:#0a0f14;border:1px solid var(--line);border-radius:6px;
+    padding:6px 8px;font:11px/1.45 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;
+    max-height:220px;overflow:auto;color:#cfe0ee}
+  .tcard .tout.show{display:block}
+  .tcard .tout .tcode{display:block;margin-top:4px;color:var(--dim)}
+  .tcard .tout .tcode.ok{color:var(--ok)}
+  .tcard .tout .tcode.bad{color:var(--bad)}
+  .tempty{padding:12px;color:var(--dim);font-size:12px;line-height:1.7}
+  .tempty code{background:#0d1217;border:1px solid var(--line);border-radius:4px;padding:1px 5px;word-break:break-all}
+  /* ---- 断点卡片 ---- */
+  .breaks{padding:0;flex:none;max-height:46%}
+  .bcard{margin:8px 10px;border:1px solid rgba(240,181,84,.55);border-radius:10px;background:#241f14;padding:8px 10px}
+  .bcard .bh{display:flex;gap:8px;align-items:center;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+  .bcard .bh .tag{background:var(--warn);color:#2a1c00;border-radius:5px;padding:1px 6px;font-weight:700;font-size:11px}
+  .bcard .bh .left{margin-left:auto;color:var(--warn);font-size:11px}
+  .bcard textarea{width:100%;background:#0d1217;border:1px solid var(--line);border-radius:6px;color:var(--fg);
+    font:11.5px/1.45 ui-monospace,Menlo,monospace;padding:6px 8px;margin-top:6px;resize:vertical;min-height:56px;outline:none}
+  .bcard textarea:focus{border-color:var(--warn)}
+  .bcard input{background:#0d1217;border:1px solid var(--line);border-radius:6px;color:var(--fg);
+    font:11.5px ui-monospace,Menlo,monospace;padding:5px 8px;outline:none}
+  .bcard .row{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center}
+  .bcard .lbl{color:var(--dim);font-size:11px}
+  .prules{padding:0 10px 6px;display:flex;gap:6px;flex-wrap:wrap}
+  .chip{display:inline-flex;align-items:center;gap:6px;background:#1b2a33;border:1px solid var(--line);
+        border-radius:999px;padding:2px 4px 2px 10px;font-size:11px;font-family:ui-monospace,Menlo,monospace;color:var(--dim)}
+  .chip button{padding:1px 6px;border-radius:999px;font-size:11px;border-color:transparent;background:transparent;color:var(--dim)}
+  .chip button:hover{color:var(--bad)}
+  .chip .chipn{background:#2a3d49;border-radius:999px;padding:0 5px;font-size:10px;color:var(--text);font-weight:600}
+  /* 断连覆盖层：错误贴在画面正中，一眼看到是这一端断了，而不是页面角落的一行字 */
+  .stage{position:relative}
+  .errbox{position:absolute;inset:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+          gap:12px;padding:16px;border-radius:8px;background:rgba(8,12,16,.82);backdrop-filter:blur(2px);z-index:4}
+  .errbox[hidden]{display:none}
+  .errbox .errtxt{color:#ff9f9f;font-size:13px;text-align:center;line-height:1.6;max-width:90%;word-break:break-word;white-space:pre-line}
+  .errbox .errbtn{padding:8px 20px;font-size:13px;font-weight:600;border-radius:8px;
+                  background:var(--accent);color:#06231f;border:1px solid var(--accent)}
+  .errbox .errbtn:hover{filter:brightness(1.08)}
+  /* 空状态：一行主标题 + 一行小字，细节放 title */
+  .fempty{padding:16px 12px;color:var(--dim);font-size:12px;line-height:1.7}
+  .fempty .fetitle{font-size:13px;color:var(--text);font-weight:600;margin-bottom:2px}
+  .fempty code{background:#0d1217;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+
+  /* ---- 端侧日志面板 ---- */
+  .pane.logs{flex:none;height:34vh;min-height:180px}
+  .pane.logs.folded{height:auto;min-height:0}
+  .pane.logs.folded .llist{display:none}
+  .pane.logs .bar{flex-wrap:wrap;row-gap:6px}
+  .lvls{display:inline-flex;gap:3px}
+  .lvls .mini{padding:2px 6px;min-width:22px}
+  .lvls .mini.on{background:var(--accent);border-color:var(--accent);color:#06231f;font-weight:700}
+  .lq{flex:1;min-width:110px;background:#0d1217;border:1px solid var(--line);border-radius:8px;
+    color:var(--fg);padding:4px 9px;font-size:11.5px;outline:none}
+  .lq:focus{border-color:var(--accent)}
+  .llist{flex:1;overflow:auto;min-height:0;background:#0a0f14;
+    font-family:ui-monospace,Menlo,monospace;font-size:11.5px}
+  .lstat{margin-left:auto;color:var(--dim);font-size:11px;font-family:ui-monospace,Menlo,monospace}
+  .lrow{display:grid;grid-template-columns:58px 14px minmax(0,1fr);gap:7px;padding:1px 10px;
+    border-bottom:1px solid rgba(38,49,60,.35)}
+  .lrow .lt{color:var(--dim)}
+  .lrow .ll{font-weight:700}
+  .lrow .lm{white-space:pre-wrap;word-break:break-all}
+  .lrow.E .ll{color:var(--bad)} .lrow.W .ll{color:var(--warn)}
+  .lrow.I .ll{color:var(--accent)} .lrow.D .ll{color:var(--dim)}
+  .lrow.crash{background:rgba(240,84,106,.13)}
+  .lempty{padding:14px 12px;color:var(--dim);font-size:12px;line-height:1.7}
+  .lempty code{background:#0d1217;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+  .syncdelay{width:72px;background:#0d1217;border:1px solid var(--line);border-radius:8px;
+    color:var(--fg);padding:4px 6px;font-size:12px}
+  .syncdelay:focus{border-color:var(--accent);outline:none}
+  /* ---- 打包 Bug 弹窗 ---- */
+  .bugwrap{position:fixed;inset:0;z-index:92;background:rgba(8,12,16,.6);
+    display:flex;align-items:center;justify-content:center;padding:18px}
+  .bugbox{background:var(--panel);border:1px solid var(--line);border-radius:14px;width:min(680px,96vw);
+    max-height:92vh;overflow:auto;padding:16px 18px;box-shadow:0 16px 48px rgba(0,0,0,.55)}
+  .bugbox h4{margin:0 0 4px;font-size:15px}
+  .bugbox .sub{margin:0 0 12px;color:var(--dim);font-size:12px;line-height:1.65}
+  .bugbox .sub code{background:#0d1217;border:1px solid var(--line);border-radius:4px;padding:0 5px}
+  .bugbox .fl{margin:0 0 10px}
+  .bugbox .flh{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:12px;margin-bottom:4px}
+  .bugbox input[type=text],.bugbox textarea,.bugbox select{width:100%;background:#0d1217;
+    border:1px solid var(--line);border-radius:8px;color:var(--fg);padding:7px 9px;font-size:13px;
+    outline:none;font-family:inherit}
+  .bugbox textarea{min-height:60px;resize:vertical}
+  .bugbox input[type=text]:focus,.bugbox textarea:focus,.bugbox select:focus{border-color:var(--accent)}
+  .bugbox .mic{padding:2px 8px;font-size:11px;border-radius:999px}
+  .bugbox .mic.on{background:var(--bad);border-color:var(--bad);color:#fff}
+  .bugbox .brow{display:flex;gap:8px;justify-content:flex-end;margin-top:8px;flex-wrap:wrap}
+  .bugbox .brow[hidden]{display:none}
+  .bugbox .brow.bresbtns{justify-content:flex-start}
+  .bugbox .res{display:none;margin:10px 0 0;background:#0a0f14;border:1px solid var(--line);
+    border-radius:8px;padding:8px 10px;font:11.5px/1.5 ui-monospace,Menlo,monospace;
+    white-space:pre-wrap;word-break:break-all;max-height:220px;overflow:auto}
+  .bugbox .res.show{display:block}
+</style>
+</head>
+<body>
+<header>
+  <h1>实机操作台</h1>
+  <span class="pill" id="pill"><span class="dot"></span><span id="pillText">连接中…</span></span>
+  <button class="pin" id="pinBtn" title="钉住操作台：把整个页面移进 Chrome/Edge 的置顶小窗，浏览器窗口随之收起；切到 Slack、Jira、终端等其他应用也一直看得见，再点一次或点小窗的 × 窗口自动放回">📌 钉住</button>
+  <span class="pipsizes" id="pipSizes" title="置顶小窗的尺寸预设：拖动小窗右下角的把手也能自由调整（Chrome 限制最大约屏幕面积的四分之一）">
+    <button data-pipsize="s" title="小窗尺寸：小">小</button>
+    <button data-pipsize="m" title="小窗尺寸：中">中</button>
+    <button data-pipsize="l" title="小窗尺寸：大（到浏览器允许的上限）">大</button>
+    <span class="psz" id="pipSizeLabel"></span>
+  </span>
+  <button class="pin" id="syncBtn" title="双端同步：开启后在一端点击/滑动/打字，会按相同画面比例在另一端重放一次（默认关；home/back 不同步）">🔗 双端同步</button>
+  <input class="syncdelay" id="syncDelay" type="number" min="0" max="3000" step="50" value="150" title="同步延迟（毫秒）：源端动作后隔这么久在另一端重放" hidden>
+  <button class="pin" id="bugBtn" title="一键打包当前现场：双端截图、机型/系统/App 版本、最近日志、最近接口流量 + 你填的描述；生成目录和一段提示词，交给 Claude 建缺陷单（会先给你确认）">🐞 打包 Bug</button>
+  <span class="hint" id="hint">点击=点按，拖动=滑动；下方每端的接口面板可看请求/响应并打断点改参数</span>
+</header>
+
+<main>
+  <div class="col" data-colid="ios">
+    <section class="pane device" data-side="ios">
+      <div class="bar">
+        <span class="grip" title="拖动这里可和另一端的左右位置互换">⠿</span>
+        <span class="dot"></span><b>iPhone</b><span class="sid"></span>
+        <span class="stat">—</span>
+        <button class="mini reconn" title="重连该端：重新建立 Appium 会话（iOS 隧道断了需要人工输 sudo）">⟳ 重连</button>
+        <button class="mini" data-kbd="ios" title="键盘直通：开启后电脑键盘直接输入到 iPhone（点页面空白处即生效；中文请用下方输入框）">⌨ 键盘</button>
+        <button class="mini" data-zoomout="ios" title="缩小画面">−</button>
+        <span class="zoom" data-zoomlabel="ios">100%</span>
+        <button class="mini" data-zoomin="ios" title="放大画面（画面超出时可拖动滚动条查看）">＋</button>
+        <button class="mini" data-focus="ios" title="聚焦 iPhone：隐藏 Android 那列，画面放到最大（再点一次恢复）">⛶</button>
+        <button class="mini" data-shot="ios" title="截图：把当前画面存成 PNG 到 ~/.mirror/shots/，并复制到 Mac 剪贴板（Cmd+V 直接粘贴图片）">📷</button>
+        <button class="mini rec" data-rec="ios" title="录制屏幕：把操作过程录成 MP4 存到 ~/.mirror/recordings/（点开始时会问要不要声音；再点一次停止；关掉本页也会继续录）">⏺ 录制</button>
+      </div>
+      <div class="stage"><img alt="iPhone 画面"><div class="errbox" hidden><div class="errtxt"></div><button class="errbtn">⟳ 重新连接</button></div></div>
+      <div class="controls">
+        <input type="text" placeholder="给焦点输入框打字…" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="send primary">发送</button>
+        <button class="pfill" title="常用测试数据：测试账号、长钱包地址、特殊字符、常用金额等预设，点一下直接注入当前焦点输入框">★ 常用</button>
+        <button class="clrbtn" title="清状态：重置 App 的本地缓存与登录态。Android 清 Cookie/LocalStorage（等同重装，登录态一起没）；iOS 真机没有清理通道，只能重启 App 或手动重装">🧹 清状态</button>
+        <button data-btn="home">主屏</button>
+        <button data-btn="enter">回车</button>
+        <button data-clip="get" title="读设备剪贴板到本机（iOS 真机不支持）">取剪贴板</button>
+        <button data-clip="put" title="把本机剪贴板发到设备（iOS 真机不支持）">发剪贴板</button>
+        <input type="text" class="dl" placeholder="Deep Link，如 example://home" autocomplete="off" autocapitalize="off" spellcheck="false" title="填完整 scheme 地址，回车或点「↗ 打开」在 iPhone 上拉起（走 WDA mobile: deepLink，依赖 Appium 会话；别省 scheme）">
+        <button class="dlgo" title="在 iPhone 上打开这个 Deep Link（走 WDA mobile: deepLink）">↗ 打开</button>
+      </div>
+      <div class="presets">
+        <div class="phead"><b>常用测试数据</b>
+          <button class="padd" title="把上方输入框里现在的内容存成常用（输入框为空时不会存）">＋ 存当前输入</button>
+          <button class="pclose" title="收起这个抽屉">×</button>
+        </div>
+        <div class="plist"></div>
+      </div>
+    </section>
+    <section class="pane flows" data-flowside="ios">
+      <div class="fgrip" title="上下拖动调整接口面板高度：上拉展开看更多流量、下拉收起；双击恢复自适应"></div>
+      <div class="bar">
+        <span class="dot fdot"></span><b>接口流量</b>
+        <input class="ffilter" type="text" placeholder="过滤 path，如 /biz-api/" autocomplete="off">
+        <input class="fhost" type="text" placeholder="过滤域名，如 example.com" autocomplete="off">
+        <label class="fonly" title="隐藏图片/CSS/JS/字体等静态资源，只看接口"><input type="checkbox" class="api-only" checked>只看接口</label>
+        <label class="fonly" title="隐藏 generate_204、ping、heartbeat 这类网络探测请求——它们每隔几秒一条，会把业务接口刷到看不见"><input type="checkbox" class="hide-noise" checked>隐藏心跳</label>
+        <button class="mini danger fclear" title="清除当前列表（只清显示，不动已抓的流量文件；刷新和断点不受影响）">清除</button>
+        <button class="mini ffold" title="收起/展开接口面板，让上方画面更大（点标题栏空白处也行）">▾ 收起</button>
+        <span class="fstat">—</span>
+      </div>
+      <div class="breaks"></div>
+      <div class="flist"></div>
+    </section>
+    <section class="pane logs folded" data-logside="ios">
+      <div class="lgrip fgrip" title="上下拖动调整设备日志面板高度：上拉看更多日志（最高 90% 视口，放不下时这一列内滚动）、下拉变矮（最少 120px）；双击恢复默认高度（视口的 34%）"></div>
+      <div class="bar">
+        <span class="dot ldot"></span><b>设备日志</b>
+        <button class="mini lstart primary" title="开始读取 iPhone 日志：走 idevicesyslog，全系统实时流（不依赖 Appium 会话，App 崩了/WDA 挂了照样能看）。没有历史，只能从点开始那一刻往后读">▶ 开始</button>
+        <button class="mini lstop danger" hidden>⏹ 停止</button>
+        <span class="lvls">
+          <button class="mini lv" data-lv="E" title="只显示 Error / Critical / Fault">E</button>
+          <button class="mini lv" data-lv="W" title="显示 Warning">W</button>
+          <button class="mini lv" data-lv="I" title="显示 Notice / Info">I</button>
+          <button class="mini lv" data-lv="D" title="显示 Debug（量大）">D</button>
+        </span>
+        <label class="fonly lappwrap" title="syslog 是全系统的：勾上只显示 App 进程的行，WDA 和其他后台进程的噪音会被挡住"><input type="checkbox" class="lapp">只看 App</label>
+        <input class="lq" type="text" placeholder="过滤关键字，如 Exception / 订单号" autocomplete="off">
+        <label class="fonly"><input type="checkbox" class="lauto" checked>自动滚动</label>
+        <button class="mini lcopy" title="复制当前过滤后的日志（最多 800 行）">复制</button>
+        <button class="mini lclear" title="清空列表（只清显示，不影响读取）">清空</button>
+        <button class="mini lfold">▸ 展开</button>
+        <span class="lstat">—</span>
+      </div>
+      <div class="llist"></div>
+    </section>
+  </div>
+
+  <div class="col" data-colid="android">
+    <section class="pane device" data-side="android">
+      <div class="bar">
+        <span class="grip" title="拖动这里可和另一端的左右位置互换">⠿</span>
+        <span class="dot"></span><b>Android</b><span class="sid"></span>
+        <span class="stat">—</span>
+        <button class="mini reconn" title="重连该端：重新建立 Appium 会话（拔线重插、Appium 崩溃后用）">⟳ 重连</button>
+        <button class="mini" data-kbd="android" title="键盘直通：开启后电脑键盘直接输入到 Android（点页面空白处即生效；中文请用下方输入框）">⌨ 键盘</button>
+        <button class="mini" data-zoomout="android" title="缩小画面">−</button>
+        <span class="zoom" data-zoomlabel="android">100%</span>
+        <button class="mini" data-zoomin="android" title="放大画面（画面超出时可拖动滚动条查看）">＋</button>
+        <button class="mini" data-focus="android" title="聚焦 Android：隐藏 iPhone 那列，画面放到最大（再点一次恢复）">⛶</button>
+        <button class="mini" data-shot="android" title="截图：把当前画面存成 PNG 到 ~/.mirror/shots/，并复制到 Mac 剪贴板（Cmd+V 直接粘贴图片）">📷</button>
+        <button class="mini rec" data-rec="android" title="录制屏幕：把操作过程录成 MP4 存到 ~/.mirror/recordings/（点开始时会问要不要声音；再点一次停止；关掉本页也会继续录）">⏺ 录制</button>
+      </div>
+      <div class="stage"><img alt="Android 画面"><div class="errbox" hidden><div class="errtxt"></div><button class="errbtn">⟳ 重新连接</button></div></div>
+      <div class="controls">
+        <input type="text" placeholder="给焦点输入框打字…" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="send primary">发送</button>
+        <button class="pfill" title="常用测试数据：测试账号、长钱包地址、特殊字符、常用金额等预设，点一下直接注入当前焦点输入框">★ 常用</button>
+        <button class="clrbtn" title="清状态：清空 App 的本地数据（Cookie/LocalStorage/缓存，登录态一起没）后自动重新打开；适合测未登录态、新手引导、切换测试账号">🧹 清状态</button>
+        <button data-btn="back">返回</button>
+        <button data-btn="enter">回车</button>
+        <button data-clip="get" title="读设备剪贴板到本机（自动同步默认关闭；需要自动同步可在 ~/.mirror/mirror.env 设 MIRROR_CLIP_SYNC=3）">取剪贴板</button>
+        <button data-clip="put" title="把本机剪贴板发到设备">发剪贴板</button>
+        <input type="text" class="dl" placeholder="Deep Link，如 example://home" autocomplete="off" autocapitalize="off" spellcheck="false" title="填完整 scheme 地址，回车或点「↗ 打开」在 Android 上拉起（走 adb am start -a VIEW）；别省 scheme">
+        <button class="dlgo" title="在 Android 上打开这个 Deep Link（走 adb am start -a android.intent.action.VIEW）">↗ 打开</button>
+      </div>
+      <div class="presets">
+        <div class="phead"><b>常用测试数据</b>
+          <button class="padd" title="把上方输入框里现在的内容存成常用（输入框为空时不会存）">＋ 存当前输入</button>
+          <button class="pclose" title="收起这个抽屉">×</button>
+        </div>
+        <div class="plist"></div>
+      </div>
+    </section>
+    <section class="pane flows" data-flowside="android">
+      <div class="fgrip" title="上下拖动调整接口面板高度：上拉展开看更多流量、下拉收起；双击恢复自适应"></div>
+      <div class="bar">
+        <span class="dot fdot"></span><b>接口流量</b>
+        <input class="ffilter" type="text" placeholder="过滤 path，如 /biz-api/" autocomplete="off">
+        <input class="fhost" type="text" placeholder="过滤域名，如 example.com" autocomplete="off">
+        <label class="fonly" title="隐藏图片/CSS/JS/字体等静态资源，只看接口"><input type="checkbox" class="api-only" checked>只看接口</label>
+        <label class="fonly" title="隐藏 generate_204、ping、heartbeat 这类网络探测请求——它们每隔几秒一条，会把业务接口刷到看不见"><input type="checkbox" class="hide-noise" checked>隐藏心跳</label>
+        <button class="mini danger fclear" title="清除当前列表（只清显示，不动已抓的流量文件；刷新和断点不受影响）">清除</button>
+        <button class="mini ffold" title="收起/展开接口面板，让上方画面更大（点标题栏空白处也行）">▾ 收起</button>
+        <span class="fstat">—</span>
+      </div>
+      <div class="breaks"></div>
+      <div class="flist"></div>
+    </section>
+    <section class="pane logs folded" data-logside="android">
+      <div class="lgrip fgrip" title="上下拖动调整设备日志面板高度：上拉看更多日志（最高 90% 视口，放不下时这一列内滚动）、下拉变矮（最少 120px）；双击恢复默认高度（视口的 34%）"></div>
+      <div class="bar">
+        <span class="dot ldot"></span><b>设备日志</b>
+        <button class="mini lstart primary" title="开始读取 Android 日志：走 adb logcat，先补最近 200 行历史再跟实时流（不依赖 Appium 会话，App 崩了照样能看）">▶ 开始</button>
+        <button class="mini lstop danger" hidden>⏹ 停止</button>
+        <span class="lvls">
+          <button class="mini lv" data-lv="E" title="只显示 Error（含 FATAL）">E</button>
+          <button class="mini lv" data-lv="W" title="显示 Warning">W</button>
+          <button class="mini lv" data-lv="I" title="显示 Info">I</button>
+          <button class="mini lv" data-lv="D" title="显示 Debug / Verbose（量最大）">D</button>
+        </span>
+        <input class="lq" type="text" placeholder="过滤关键字，如 Exception / 订单号" autocomplete="off">
+        <label class="fonly"><input type="checkbox" class="lauto" checked>自动滚动</label>
+        <button class="mini lcopy" title="复制当前过滤后的日志（最多 800 行）">复制</button>
+        <button class="mini lclear" title="清空列表（只清显示，不影响读取）">清空</button>
+        <button class="mini lfold">▸ 展开</button>
+        <span class="lstat">—</span>
+      </div>
+      <div class="llist"></div>
+    </section>
+  </div>
+</main>
+
+<section class="pane tools" id="toolsPane">
+  <div class="bar">
+    <span class="dot" id="toolsDot"></span><b>QA 工具</b>
+    <span class="thint" id="toolsHint">外部 QA 工具白名单脚本</span>
+    <button class="mini tfold" title="折叠/展开工具面板，让上面两块画面更大">▾ 收起</button>
+    <span class="stat" id="toolsStat">加载中…</span>
+  </div>
+  <div class="tlist" id="tlist"></div>
+</section>
+
+<div class="pipgrip" id="pipGrip" title="拖动调整钉住小窗的大小（也可以直接拖小窗边缘）；Chrome 限制最大约屏幕面积的四分之一">⤡</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const qs = new URLSearchParams(location.search);
+let TOKEN = localStorage.getItem('mirrorToken') || qs.get('k') || '';
+if (qs.get('k')) {
+  localStorage.setItem('mirrorToken', qs.get('k'));
+  const rest = new URLSearchParams(qs);
+  rest.delete('k');                       // 只去掉 token，保留 ?sides= 之类的参数
+  const q = rest.toString();
+  history.replaceState(null, '', location.pathname + (q ? '?' + q : ''));
+}
+// 默认两端；只看一端时用 ?sides=ios 或 ?sides=android
+const SIDES = (qs.get('sides') || 'ios,android').split(',').map(s => s.trim()).filter(Boolean);
+
+// 钉住后整个页面会搬进置顶小窗，页面节点仍由本标签页的脚本驱动。运行时一律
+// 以「内容当前所在的文档」为准，否则 $ / querySelectorAll 会去空掉的标签页里找元素。
+let pipWin = null;                        // 置顶小窗；null = 还在当前标签页
+let pipWatch = null;                      // 小窗被关掉的兜底轮询（pagehide 不一定来）
+const resizeFns = [];                     // 小窗尺寸变化时要重排的回调（接口面板高度）
+const activeDoc = () => (pipWin ? pipWin.document : document);
+const $ = s => activeDoc().querySelector(s);
+const $all = s => [...activeDoc().querySelectorAll(s)];
+// 钉住后原标签页在后台，Chrome 会节流隐藏标签页的定时器（藏着 5 分钟后最慢
+// 一分钟才跑一次），截图轮询会停摆。所以等待挂到可见的置顶小窗上执行，同时
+// 在原标签页留一个兜底定时器：小窗被关掉时它那边的定时器随窗口一起取消，
+// 兜底那个能让循环醒过来接着跑。
+function later(fn, ms) {
+  const w = pipWin && !pipWin.closed ? pipWin : window;
+  try { return { win: w, id: w.setTimeout(fn, ms) }; }
+  catch (e) { return { win: window, id: window.setTimeout(fn, ms) }; }
+}
+function cancelLater(t) {
+  if (!t) return;
+  try { t.win.clearTimeout(t.id); } catch (e) {}
+}
+// 剪贴板认「当前获得焦点的文档」：钉住后焦点在小窗里，用原标签页的
+// navigator.clipboard 会被浏览器以 document not focused 拒绝，改从小窗调。
+function activeClipboard() {
+  const w = pipWin && !pipWin.closed ? pipWin : window;
+  try { return w.navigator.clipboard || navigator.clipboard; }
+  catch (e) { return navigator.clipboard; }
+}
+const sleep = ms => new Promise(resolve => {
+  let done = false;
+  let fb = null;
+  const fin = () => {
+    if (done) return;
+    done = true;
+    if (fb) clearTimeout(fb);
+    resolve();
+  };
+  if (pipWin && !pipWin.closed) {
+    fb = setTimeout(fin, ms + 3000);
+    try { pipWin.setTimeout(fin, ms); } catch (e) { /* 小窗刚关：靠兜底 */ }
+  } else {
+    setTimeout(fin, ms);
+  }
+});
+let toastTimer;
+function toast(msg, bad, onClick, ms) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'toast show' + (bad ? ' bad' : '');
+  t.onclick = onClick || null;
+  t.style.pointerEvents = onClick ? 'auto' : 'none';
+  t.style.cursor = onClick ? 'pointer' : 'default';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.className = 'toast', ms || (onClick ? 4200 : 2400));
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+function hhmmss(ts) {
+  const d = new Date((ts || 0) * 1000);
+  return d.toLocaleTimeString('zh-CN', { hour12: false });
+}
+function codeCls(st) {
+  if (st == null) return 'sx';
+  return st >= 500 || st >= 400 ? 's4' : st >= 300 ? 's3' : 's2';
+}
+
+// ---- 顶部状态条 ----
+const SIDE_NAME = { ios: 'iOS', android: 'Android' };
+const SIDE_STATE = {};
+SIDES.forEach(s => { SIDE_STATE[s] = 'pending'; });
+let lastPill = '';
+function updatePill() {
+  const st = SIDES.map(s => SIDE_STATE[s] || 'pending');
+  let cls = 'bad', msg, h = '点击=点按，拖动=滑动；下方每端的接口面板可看请求/响应并打断点改参数';
+  if (st.includes('auth')) {
+    msg = '需要 token';
+    h = '打开 /?k=<token> 授权（token 在 Mac 上 ~/.mirror/token），浏览器记住后不用再输';
+  } else if (st.every(v => v === 'ok')) {
+    cls = 'ok';
+    msg = '可远程操作 · ' + SIDES.map(s => SIDE_NAME[s]).join(' + ');
+  } else if (st.every(v => v === 'pending')) {
+    cls = 'warn'; msg = '连接中…';
+  } else if (st.includes('ok')) {
+    cls = 'warn';
+    msg = '部分在线 · ' + SIDES.map(s => SIDE_NAME[s] + (SIDE_STATE[s] === 'ok' ? ' ✓' : ' ✗')).join(' · ');
+    h = '断开的一端每 45s 自动重建；一直不通看 /private/tmp/mirror-logs/watchdog.log';
+  } else {
+    msg = '会话断开 · 自动重连中';
+    h = '守护进程每 45s 尝试重建；也可以手动跑 restart-mirror';
+  }
+  const key = cls + '|' + msg + '|' + h;
+  if (key === lastPill) return;
+  lastPill = key;
+  $('#pill').className = 'pill ' + cls;
+  $('#pillText').textContent = msg;
+  $('#hint').textContent = h;
+}
+updatePill();
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {
+    ...opts,
+    headers: { 'X-K': TOKEN, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+  });
+  if (r.status === 401) {
+    TOKEN = '';
+    localStorage.removeItem('mirrorToken');
+    throw new Error('token 无效：打开 http://…:8899/?k=<~/.mirror/token>');
+  }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+
+// ================= 实机画面 =================
+document.querySelectorAll('.pane[data-side]').forEach(pane => {
+  const side = pane.dataset.side;
+  if (!SIDES.includes(side)) { pane.closest('.col').remove(); return; }   // 不显示的端整列拿掉
+  const img = pane.querySelector('img');
+  const stage = pane.querySelector('.stage');
+  const dot = pane.querySelector('.dot');
+  const sidEl = pane.querySelector('.sid');
+  const stat = pane.querySelector('.stat');
+  const input = pane.querySelector('input');
+  const errbox = pane.querySelector('.errbox');
+  const errtxt = pane.querySelector('.errtxt');
+  const errbtn = pane.querySelector('.errbtn');
+  let lastUrl = null, busy = false, wasDead = false, deadN = 0;
+  // 操作之后立刻补一帧：否则画面要等下一个 700ms 周期、再等一帧抓完才变，
+  // 慢到看起来像「点了没反应」，同步重放更是看不出发生过。
+  let wakeFlag = false;
+  const wake = () => { wakeFlag = true; };
+  (window.__mirrorWake || (window.__mirrorWake = {}))[side] = wake;
+
+  // 动作成功后唤醒本端；如果服务端已把动作排给另一端，按延迟再唤醒那端
+  const wakeAfter = (res) => {
+    wake();
+    const sy = res && res.sync;
+    if (sy && sy.scheduled && window.__mirrorWake && window.__mirrorWake[sy.side]) {
+      setTimeout(() => { try { window.__mirrorWake[sy.side](); } catch (e) {} },
+                 (sy.delay_ms || 0) + 200);
+    }
+  };
+
+  // 断连提示直接盖在画面上：错误漂在页面底部时，画面安安静静停着，看着像「没投屏」
+  // 而不是「断了」。连错两次才显示，避免一次抖动就糊一层黑。
+  const showErr = msg => {
+    if (!errbox) return;
+    errtxt.textContent = msg;
+    errbox.hidden = false;
+  };
+  const hideErr = () => { if (errbox) errbox.hidden = true; };
+  if (errbtn) {
+    errbtn.onclick = async () => {
+      errbtn.disabled = true;
+      errtxt.textContent = '正在重连…（iOS 若弹出系统密码框，请输本机管理员密码）';
+      try {
+        const j = await api(`/api/${side}/reconnect`, { method: 'POST', body: '{}' });
+        if (!j.ok) throw new Error(j.error || '重连失败');
+        errtxt.textContent = '已重连，等画面…';
+      } catch (e) {
+        errtxt.textContent = '重连失败：' + (e.message || e);
+      } finally {
+        errbtn.disabled = false;
+      }
+    };
+  }
+
+  // ---- 取图循环 ----
+  (async function loop() {
+    while (true) {
+      if (busy) { await sleep(120); continue; }
+      busy = true;
+      try {
+        const r = await fetch(`/api/${side}/shot`, { headers: { 'X-K': TOKEN } });
+        if (r.status === 401) {
+          if (TOKEN) { TOKEN = ''; try { localStorage.removeItem('mirrorToken'); } catch (e) {} }
+          SIDE_STATE[side] = 'auth'; updatePill();
+          dot.className = 'dot bad'; stat.textContent = 'token 无效';
+          await sleep(2000); busy = false; continue;
+        }
+        if (!r.ok) {
+          let msg = 'HTTP ' + r.status;
+          try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (e) {}
+          throw new Error(msg);
+        }
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        if (lastUrl) URL.revokeObjectURL(lastUrl);
+        lastUrl = url;
+        img.src = url;
+        if (wasDead) {           // 自动修复后恢复：刷新会话号，别停在旧 sid 上
+          wasDead = false;
+          api(`/api/${side}/info`)
+            .then(j => { sidEl.textContent = j.sid ? j.sid.slice(0, 8) : '无会话'; })
+            .catch(() => {});
+        }
+        SIDE_STATE[side] = 'ok'; updatePill();
+        dot.className = 'dot ok';
+        deadN = 0;
+        hideErr();
+        stat.textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      } catch (e) {
+        wasDead = true;
+        deadN += 1;
+        SIDE_STATE[side] = 'dead'; updatePill();
+        dot.className = 'dot bad';
+        const msg = String(e.message || e);
+        stat.textContent = msg.slice(0, 28);
+        if (deadN >= 2) showErr(`${side === 'ios' ? 'iPhone' : 'Android'} 取不到画面\n${msg}`);
+        await sleep(1200);
+      } finally { busy = false; }
+      // 安卓抓一帧本身要一秒出头，再固定空等 700ms 纯属浪费；iOS 抓帧快，保持原节奏
+      const gap = side === 'android' ? 150 : 700;
+      for (let i = 0; i < Math.ceil(gap / 10) && !wakeFlag; i++) await sleep(10);
+      wakeFlag = false;
+    }
+  })();
+
+  api(`/api/${side}/info`)
+    .then(j => { sidEl.textContent = j.sid ? j.sid.slice(0, 8) : '无会话'; })
+    .catch(() => { sidEl.textContent = ''; });
+
+  // ---- 点击 / 拖动 ----
+  let down = null;
+  const frac = (e) => {
+    const b = img.getBoundingClientRect();
+    return { fx: (e.clientX - b.left) / b.width, fy: (e.clientY - b.top) / b.height };
+  };
+  img.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    img.setPointerCapture(e.pointerId);
+    const f = frac(e);
+    down = { ...f, t: Date.now() };
+  });
+  img.addEventListener('pointerup', async e => {
+    if (!down) return;
+    e.preventDefault();
+    const f = frac(e);
+    const dist = Math.hypot((f.fx - down.fx) * img.clientWidth, (f.fy - down.fy) * img.clientHeight);
+    const ms = Date.now() - down.t;
+    const start = down; down = null;
+    if (start.fx < 0 || start.fx > 1 || start.fy < 0 || start.fy > 1) return;
+
+    const rp = document.createElement('span');
+    rp.className = 'ripple';
+    rp.style.left = (e.clientX - stage.getBoundingClientRect().left) + 'px';
+    rp.style.top = (e.clientY - stage.getBoundingClientRect().top) + 'px';
+    stage.appendChild(rp);
+    setTimeout(() => rp.remove(), 500);
+
+    try {
+      let res;
+      if (dist < 12 && ms < 600) {
+        res = await api(`/api/${side}/tap`, { method: 'POST', body: JSON.stringify({ fx: start.fx, fy: start.fy }) });
+      } else {
+        res = await api(`/api/${side}/swipe`, {
+          method: 'POST',
+          body: JSON.stringify({ fx1: start.fx, fy1: start.fy, fx2: f.fx, fy2: f.fy, ms }),
+        });
+      }
+      wakeAfter(res);
+    } catch (err) { toast(side + ': ' + err.message, true); }
+  });
+  img.addEventListener('pointercancel', () => { down = null; });
+
+  // ---- 重连该端：服务端跑 restart-mirror --<side> 重建 Appium 会话 ----
+  const reconnBtn = pane.querySelector('.reconn');
+  if (reconnBtn) {
+    reconnBtn.onclick = async () => {
+      reconnBtn.disabled = true;
+      reconnBtn.textContent = '重连中…';
+      try {
+        const j = await api(`/api/${side}/reconnect`, { method: 'POST', body: '{}' });
+        if (j.ok) {
+          toast(SIDE_NAME[side] + ' 已重连');
+          api(`/api/${side}/info`)
+            .then(r => { sidEl.textContent = r.sid ? r.sid.slice(0, 8) : '无会话'; })
+            .catch(() => {});
+          SIDE_STATE[side] = 'ok';
+          updatePill();
+        } else {
+          toast(SIDE_NAME[side] + ' 重连失败：' + (j.error || '未知错误'), true);
+          if (j.output) console.warn(j.output);
+        }
+      } catch (e) {
+        toast(SIDE_NAME[side] + ' 重连失败：' + e.message, true);
+      } finally {
+        reconnBtn.disabled = false;
+        reconnBtn.textContent = '⟳ 重连';
+      }
+    };
+  }
+
+  // ---- 文本 / 按钮 ----
+  async function send() {
+    const text = input.value;
+    if (!text) return;
+    try {
+      const r = await api(`/api/${side}/keys`, { method: 'POST', body: JSON.stringify({ text }) });
+      input.value = '';
+      // 服务端探到焦点不在输入框时，这次输入其实什么都没进去（Appium 会静默成功）
+      if (r.warning) toast(r.warning, true, null, 8000);
+      wakeAfter(r);
+    }
+    catch (err) { toast(side + ': ' + err.message, true); }
+  }
+  pane.querySelector('.send').onclick = send;
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
+
+  // ---- 常用测试数据：抽屉 + 点一下注入当前焦点输入框 ----
+  // 数据存服务端 ~/.mirror/presets.json（0600），两端共用一份；点条目走和「发送」
+  // 同一条打字通道，所以提示规则也一致（没焦点会明确说出来）。
+  const pfill = pane.querySelector('.pfill');
+  const presetsBox = pane.querySelector('.presets');
+  const plist = presetsBox && presetsBox.querySelector('.plist');
+  let presets = [];
+  let presetsLoaded = false;
+
+  function paintPresets() {
+    if (!plist) return;
+    if (!presets.length) {
+      plist.innerHTML = '<div class="pempty">还没有常用数据。在上方输入框填好内容（测试账号、长钱包地址、常用金额、特殊字符都行），点「＋ 存当前输入」就会存进来；以后点一下直接打进设备上当前焦点所在的输入框。</div>';
+      return;
+    }
+    plist.innerHTML = '';
+    presets.forEach((p, i) => {
+      const row = document.createElement('div');
+      row.className = 'pitem';
+      row.title = '点一下把这段内容打进' + SIDE_NAME[side] + '当前焦点输入框\n' + p.text;
+      row.innerHTML = `<span class="pl">${esc(p.label)}</span>`
+        + `<span class="pt">${esc(p.text.replace(/\n/g, '↵'))}</span>`
+        + '<button class="pdel" title="从常用里删掉">×</button>';
+      row.addEventListener('click', () => injectPreset(p));
+      row.querySelector('.pdel').addEventListener('click', async e => {
+        e.stopPropagation();
+        try {
+          const j = await api('/api/presets', { method: 'POST', body: JSON.stringify({ delete: i }) });
+          presets = j.items || [];
+          paintPresets();
+        } catch (err) { toast('删除失败：' + err.message, true); }
+      });
+      plist.appendChild(row);
+    });
+  }
+
+  async function loadPresets() {
+    try {
+      const j = await api('/api/presets');
+      presets = j.items || [];
+      presetsLoaded = true;
+    } catch (e) { presets = []; }
+    paintPresets();
+  }
+
+  async function injectPreset(p) {
+    try {
+      const r = await api(`/api/${side}/keys`, { method: 'POST', body: JSON.stringify({ text: p.text }) });
+      if (r.warning) toast('已发送，但' + r.warning, true, null, 8000);
+      else toast(SIDE_NAME[side] + ' 已填入：' + p.label);
+      wakeAfter(r);
+    } catch (err) { toast(side + ' 填充失败：' + err.message, true); }
+  }
+
+  if (pfill && presetsBox) {
+    pfill.onclick = async () => {
+      if (presetsBox.classList.contains('on')) {
+        presetsBox.classList.remove('on');
+        return;
+      }
+      presetsBox.classList.add('on');
+      if (!presetsLoaded) await loadPresets(); else paintPresets();
+    };
+    presetsBox.querySelector('.pclose').onclick = () => presetsBox.classList.remove('on');
+    presetsBox.querySelector('.padd').onclick = async () => {
+      const text = input.value.trim();
+      if (!text) return toast('上方输入框是空的：先把要存的内容填进去，再点「＋ 存当前输入」', true);
+      try {
+        const j = await api('/api/presets', {
+          method: 'POST',
+          body: JSON.stringify({ add: { text, label: text.length > 36 ? text.slice(0, 36) + '…' : text } }),
+        });
+        presets = j.items || [];
+        presetsLoaded = true;
+        paintPresets();
+        toast('已存为常用：' + text.slice(0, 40));
+      } catch (err) { toast('保存失败：' + err.message, true); }
+    };
+  }
+
+  // ---- 一键清状态 ----
+  // 不做浏览器弹窗（置顶小窗里 confirm 不一定弹得出来），用「再点一次」确认：
+  // 第一次点击把按钮变成确认态，4 秒内再点才真的执行。
+  const clrBtn = pane.querySelector('.clrbtn');
+  if (clrBtn) {
+    const isIos = side === 'ios';
+    const IDLE = clrBtn.textContent;
+    let armedAt = 0;
+    let disarmT = null;
+    const disarm = () => {
+      armedAt = 0;
+      clrBtn.textContent = IDLE;
+      clrBtn.classList.remove('danger');
+      cancelLater(disarmT);
+      disarmT = null;
+    };
+    clrBtn.onclick = async () => {
+      if (Date.now() - armedAt > 4000) {
+        armedAt = Date.now();
+        clrBtn.textContent = isIos ? '再点一次重启 App' : '再点一次清空数据';
+        clrBtn.classList.add('danger');
+        toast(isIos
+          ? 'iOS 真机清不了 Cookie/LocalStorage；这里只能重启 App。要彻底干净请长按图标删除后重装。'
+          : '清空后 Cookie/LocalStorage/缓存和登录态都会没（等同重装），App 会自动重新打开。4 秒内再点一次执行。',
+          true, null, 7000);
+        cancelLater(disarmT);
+        disarmT = later(disarm, 4200);
+        return;
+      }
+      disarm();
+      clrBtn.disabled = true;
+      clrBtn.textContent = '处理中…';
+      try {
+        const j = await api(`/api/${side}/clear`, {
+          method: 'POST',
+          body: JSON.stringify({ mode: isIos ? 'restart' : 'clear' }),
+        });
+        toast(isIos ? 'App 已重启' : '已清空 App 数据并重新打开（' + (j.package || '') + '）');
+      } catch (err) {
+        toast('清状态失败：' + err.message, true, null, 8000);
+      } finally {
+        clrBtn.disabled = false;
+        clrBtn.textContent = IDLE;
+      }
+    };
+  }
+
+  pane.querySelectorAll('[data-btn]').forEach(btn => {
+    btn.onclick = async () => {
+      try { await api(`/api/${side}/button`, { method: 'POST', body: JSON.stringify({ name: btn.dataset.btn }) }); }
+      catch (err) { toast(side + ': ' + err.message, true); }
+    };
+  });
+
+  // ---- 剪贴板 ----
+  pane.querySelectorAll('[data-clip]').forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        if (btn.dataset.clip === 'get') {
+          const r = await api(`/api/${side}/clipboard`);
+          await activeClipboard().writeText(r.text || '');
+          toast((r.text || '').slice(0, 60) || '（设备剪贴板为空）');
+        } else {
+          const text = await activeClipboard().readText();
+          if (!text) return toast('本机剪贴板为空', true);
+          await api(`/api/${side}/clipboard`, { method: 'POST', body: JSON.stringify({ text }) });
+          toast('已发到设备：' + text.slice(0, 40));
+        }
+      } catch (err) { toast(side + ': ' + err.message, true); }
+    };
+  });
+
+  // ---- Deep Link / Scheme（回车即发，最近 10 条存 localStorage） ----
+  const dl = pane.querySelector('.dl');
+  const dlgo = pane.querySelector('.dlgo');
+  if (dl && dlgo) {
+    const DL_KEY = 'mirrorDL:' + side;
+    const dlHist = () => {
+      try { return JSON.parse(localStorage.getItem(DL_KEY) || '[]'); } catch (e) { return []; }
+    };
+    const dlList = document.createElement('datalist');
+    dlList.id = 'dl-' + side;
+    dl.setAttribute('list', dlList.id);
+    pane.querySelector('.controls').appendChild(dlList);
+    const dlPaint = () => {
+      const items = [...new Set([...dlHist(), 'example://home'])].slice(0, 12);
+      dlList.innerHTML = items.map(u => `<option value="${esc(u)}"></option>`).join('');
+    };
+    dlPaint();
+    dlgo.onclick = async () => {
+      const url = dl.value.trim();
+      if (!url) return toast('先填一个带 scheme:// 的地址，例如 example://home', true);
+      dlgo.disabled = true;
+      try {
+        const j = await api(`/api/${side}/deeplink`, { method: 'POST', body: JSON.stringify({ url }) });
+        if (!j.ok) throw new Error(j.error || j.output || '没有拉起');
+        try { localStorage.setItem(DL_KEY, JSON.stringify([url, ...dlHist().filter(u => u !== url)].slice(0, 10))); } catch (e) {}
+        dlPaint();
+        toast(SIDE_NAME[side] + ' 已打开：' + url);
+      } catch (err) {
+        toast(SIDE_NAME[side] + ' Deep Link 失败：' + err.message, true);
+      } finally { dlgo.disabled = false; }
+    };
+    dl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); dlgo.onclick(); } });
+  }
+});
+
+// ================= 布局：两端顺序 / 聚焦 / 画面缩放 =================
+const mainEl = $('main');
+const ORDER_KEY = 'mirrorOrder';
+
+function cols() { return [...mainEl.querySelectorAll(':scope > .col')]; }
+
+// 上次拖动的左右顺序（localStorage 记住，刷新后保持）
+(function applyOrder() {
+  try {
+    const order = (localStorage.getItem(ORDER_KEY) || '').split(',').filter(Boolean);
+    const map = new Map(cols().map(c => [c.dataset.colid, c]));
+    if (!order.length || order.length !== map.size || !order.every(id => map.has(id))) return;
+    for (const id of order) mainEl.appendChild(map.get(id));
+  } catch (e) { /* 隐私模式禁用 localStorage 时保持默认顺序 */ }
+})();
+
+function saveOrder() {
+  try { localStorage.setItem(ORDER_KEY, cols().map(c => c.dataset.colid).join(',')); } catch (e) {}
+}
+
+// 拖动每端标题左侧的 ⠿ 手柄到另一列上，松手即交换两个 .col 的位置；
+// 接口面板在同列内随列一起移动，不会串到另一台设备。
+document.querySelectorAll('.grip').forEach(grip => {
+  grip.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const col = grip.closest('.col');
+    const other = cols().find(c => c !== col);
+    if (!other) return;                        // 只显示一端时没有可交换对象
+    col.classList.add('dragging');
+    let over = false;
+    const hint = () => other.classList.toggle('drop-hint', !over);
+    hint();
+    const move = ev => {
+      const b = other.getBoundingClientRect();
+      over = ev.clientX >= b.left && ev.clientX <= b.right && ev.clientY >= b.top && ev.clientY <= b.bottom;
+      hint();
+    };
+    // 指针事件只发给内容所在的那个窗口：钉住后是置顶小窗，不是原来的标签页
+    const win = grip.ownerDocument.defaultView || window;
+    const up = () => {
+      win.removeEventListener('pointermove', move);
+      win.removeEventListener('pointerup', up);
+      col.classList.remove('dragging');
+      other.classList.remove('drop-hint');
+      if (!over) return;
+      // 用占位节点交换两者位置，col 在前往后、在后往前都正确
+      const ph = document.createElement('div');
+      mainEl.insertBefore(ph, col);
+      mainEl.insertBefore(col, other);
+      mainEl.insertBefore(other, ph);
+      mainEl.removeChild(ph);
+      saveOrder();
+      toast('已交换两端位置');
+    };
+    win.addEventListener('pointermove', move);
+    win.addEventListener('pointerup', up);
+  });
+});
+
+// 聚焦：隐藏另一列，画面和该端接口面板占满整屏（不影响另一端会话）
+document.querySelectorAll('[data-focus]').forEach(btn => {
+  btn.onclick = () => {
+    const cls = 'focus-' + btn.dataset.focus;
+    const on = mainEl.classList.contains(cls);
+    mainEl.classList.remove('focus-ios', 'focus-android');
+    $all('[data-focus]').forEach(b => b.classList.remove('on'));
+    if (!on) { mainEl.classList.add(cls); btn.classList.add('on'); }
+  };
+});
+
+// 📷 截图：抓一帧存到服务端 ~/.mirror/shots/，画面闪一下，提示条里显示路径（点击复制）
+document.querySelectorAll('[data-shot]').forEach(btn => {
+  btn.onclick = async () => {
+    const side = btn.dataset.shot;
+    const stage = btn.closest('.col').querySelector('.stage');
+    btn.disabled = true;
+    try {
+      const j = await api(`/api/${side}/shot/save`, { method: 'POST', body: '{}' });
+      if (stage) { stage.classList.remove('flash'); void stage.offsetWidth; stage.classList.add('flash'); }
+      toast('📷 已保存 ' + j.path + (j.copied
+        ? '（图片已在剪贴板，Cmd+V 直接粘贴；点击此条复制路径）'
+        : '（点击复制路径）'), false, () => {
+        activeClipboard()?.writeText(j.path)
+          .then(() => toast('路径已复制：' + j.path))
+          .catch(() => {});
+      });
+    } catch (e) {
+      toast(SIDE_NAME[side] + ' 截图失败：' + e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+});
+
+// 点 ⏺ 时问一句这次要不要声音：开启 = 同时录 Mac 麦克风（解说/手机外放进 MP4，
+// 手机内部音频拿不到）；不开启 = 只录画面。每次问、不记住。
+function askRecordAudio(side) {
+  return new Promise(resolve => {
+    const doc = activeDoc();                 // 钉住时弹窗要挂在置顶小窗里，否则看不见
+    const wrap = document.createElement('div');
+    wrap.className = 'recask';
+    wrap.innerHTML = `<div class="box">
+      <h4>${SIDE_NAME[side]} 录屏要带声音吗？</h4>
+      <p>开启：同时录 Mac 麦克风，解说和手机外放的声音会进 MP4（手机内部音频拿不到）。<br>不开启：只录画面。</p>
+      <div class="btns">
+        <button data-a="0">🔇 不开启</button>
+        <button class="primary" data-a="1">🔊 开启声音</button>
+      </div>
+    </div>`;
+    const done = v => { doc.removeEventListener('keydown', onKey); wrap.remove(); resolve(v); };
+    const onKey = e => { if (e.key === 'Escape') done(null); };
+    wrap.onclick = e => { if (e.target === wrap) done(null); };   // 点遮罩 / Esc = 不录了
+    wrap.querySelectorAll('button[data-a]').forEach(b => { b.onclick = () => done(b.dataset.a === '1'); });
+    doc.addEventListener('keydown', onKey);
+    doc.body.appendChild(wrap);
+  });
+}
+
+// ⏺ 录制：服务端后台录该端屏幕，MP4 落在 ~/.mirror/recordings/；刷新/关页面也会继续录
+document.querySelectorAll('[data-rec]').forEach(btn => {
+  const side = btn.dataset.rec;
+  let recTimer = null, recStart = 0;
+
+  const fmtRec = s => {
+    s = Math.max(0, Math.round(s));
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  };
+  const paint = (on, secs) => {
+    btn.classList.toggle('on', on);
+    btn.textContent = on ? '⏹ ' + fmtRec(secs || 0) : '⏺ 录制';
+  };
+  const startUi = secs => {
+    recStart = Date.now() - (secs || 0) * 1000;
+    clearInterval(recTimer);
+    paint(true, secs || 0);
+    recTimer = setInterval(() => paint(true, (Date.now() - recStart) / 1000), 1000);
+  };
+  const stopUi = () => { clearInterval(recTimer); recTimer = null; paint(false); };
+
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      if (btn.classList.contains('on')) {
+        btn.textContent = '⏳ 保存中…';
+        const j = await api(`/api/${side}/record/stop`, { method: 'POST', body: '{}' });
+        if (!j.ok) throw new Error(j.error || '停止失败');
+        stopUi();
+        toast('⏺ 已保存 ' + j.path + (j.audio ? '（含麦克风声音）' : '') + (j.copied
+          ? '（文件已在剪贴板，Finder/聊天框 Cmd+V 粘贴；点击此条复制路径）'
+          : '（点击复制路径）'), false, () => {
+          activeClipboard()?.writeText(j.path)
+            .then(() => toast('路径已复制：' + j.path))
+            .catch(() => {});
+        });
+      } else {
+        const withAudio = await askRecordAudio(side);      // 每次开始前问：带声音 / 只录画面
+        if (withAudio === null) { btn.disabled = false; return; }   // 点遮罩或 Esc：不录了
+        const j = await api(`/api/${side}/record/start`, { method: 'POST', body: JSON.stringify({ audio: withAudio }) });
+        if (!j.ok) throw new Error(j.error || '开始录制失败');
+        startUi(j.seconds || 0);
+        toast(SIDE_NAME[side] + ' 开始录制（再点一次停止）'
+          + (j.audio ? '，含麦克风声音' : '')
+          + (j.audio_error ? '：麦克风没打开，只录画面' : ''));
+      }
+    } catch (e) {
+      if (btn.classList.contains('on')) paint(true, (Date.now() - recStart) / 1000);
+      toast(SIDE_NAME[side] + ' 录制失败：' + e.message, true);
+      btn.disabled = false;
+      return;
+    }
+    btn.disabled = false;
+  };
+
+  // 页面刷新/重开时恢复录制状态（录制在服务端继续跑）
+  api(`/api/${side}/record`).then(j => { if (j.recording) startUi(j.seconds || 0); }).catch(() => {});
+});
+
+// 画面放大：只影响该端图片显示尺寸，不改设备分辨率；超出舞台可滚动查看
+const ZOOM_KEY = 'mirrorZoom';
+const zooms = { ios: 100, android: 100 };
+try { Object.assign(zooms, JSON.parse(localStorage.getItem(ZOOM_KEY) || '{}')); } catch (e) {}
+
+function applyZoom(side) {
+  const pane = $(`.pane.device[data-side="${side}"]`);
+  if (!pane) return;
+  const z = Math.min(300, Math.max(100, Math.round(zooms[side] || 100)));
+  zooms[side] = z;
+  const img = pane.querySelector('img');
+  if (img) { img.style.maxWidth = z + '%'; img.style.maxHeight = z + '%'; }
+  const label = $(`[data-zoomlabel="${side}"]`);
+  if (label) label.textContent = z + '%';
+  try { localStorage.setItem(ZOOM_KEY, JSON.stringify(zooms)); } catch (e) {}
+}
+document.querySelectorAll('[data-zoomin],[data-zoomout]').forEach(btn => {
+  btn.onclick = () => {
+    const side = btn.dataset.zoomin || btn.dataset.zoomout;
+    zooms[side] = (zooms[side] || 100) + (btn.dataset.zoomin ? 25 : -25);
+    applyZoom(side);
+  };
+});
+SIDES.forEach(applyZoom);
+
+// ================= 电脑键盘直通 =================
+// 开启某端后，焦点不在页面输入框时按下的键直接打到该端设备。
+// 普通字符攒 260ms 一次性发送（减少请求数），退格/回车/制表/ESC 立即单发。
+// 中文输入法先聚焦下方输入框（那里走原有「发送」逻辑），直通模式只处理 ASCII。
+let kbdSide = null;
+const kbdBuf = { text: '', timer: null };
+
+function flushKbd() {
+  cancelLater(kbdBuf.timer);
+  kbdBuf.timer = null;
+  const text = kbdBuf.text;
+  kbdBuf.text = '';
+  if (!kbdSide || !text) return;
+  api(`/api/${kbdSide}/keys`, { method: 'POST', body: JSON.stringify({ text }) })
+    .then(r => {
+      // 焦点不在输入框时 Appium 会静默成功：把服务端的探针结论说出来
+      if (r && r.warning) toast(r.warning, true, null, 8000);
+    })
+    .catch(err => toast(kbdSide + ': ' + err.message, true));
+}
+
+function setKbd(side) {
+  kbdSide = side;
+  $all('[data-kbd]').forEach(b => b.classList.toggle('on', b.dataset.kbd === side));
+  $all('.pane.device').forEach(p => p.classList.toggle('kbd-on', p.dataset.side === side));
+  toast(side ? `键盘直通 → ${SIDE_NAME[side]}：直接打字，再点一次「⌨ 键盘」关闭` : '键盘直通已关闭');
+}
+document.querySelectorAll('[data-kbd]').forEach(btn => {
+  btn.onclick = () => setKbd(kbdSide === btn.dataset.kbd ? null : btn.dataset.kbd);
+});
+
+// 钉住后内容在置顶小窗里，键盘事件发到小窗的 document，所以这个处理函数
+// 在钉住时要挂到小窗文档上（见下方「钉住」一节），标签页那份保持不动。
+function onKbdKeydown(e) {
+  if (!kbdSide) return;
+  const t = e.target;
+  if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable)) return;
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;   // 组合键留给浏览器
+  const special = { Backspace: 'backspace', Enter: 'enter', Tab: 'tab', Escape: 'esc' }[e.key];
+  if (special) {
+    e.preventDefault();
+    if (kbdBuf.text) flushKbd();
+    api(`/api/${kbdSide}/key`, { method: 'POST', body: JSON.stringify({ name: special }) })
+      .catch(err => toast(kbdSide + ': ' + err.message, true));
+    return;
+  }
+  if (e.key.length === 1) {
+    e.preventDefault();
+    kbdBuf.text += e.key;
+    clearTimeout(kbdBuf.timer);
+    kbdBuf.timer = later(flushKbd, 260);
+  }
+}
+document.addEventListener('keydown', onKbdKeydown);
+
+// ================= 接口流量 + 断点 =================
+// 数据来自 ~/.mirror/capture/<side>/：flows.jsonl 只读展示，rules.json 由这里增删，
+// 断点是 addon 写 breaks/<id>.json、这里写 decisions/<id>.json 让它继续。
+document.querySelectorAll('.pane[data-flowside]').forEach(pane => {
+  const side = pane.dataset.flowside;
+  const fdot = pane.querySelector('.fdot');
+  const fstat = pane.querySelector('.fstat');
+  const filter = pane.querySelector('.ffilter');
+  const hostFilter = pane.querySelector('.fhost');
+  const clearBtn = pane.querySelector('.fclear');
+  const foldBtn = pane.querySelector('.ffold');
+  const apiOnly = pane.querySelector('.api-only');
+  const hideNoise = pane.querySelector('.hide-noise');
+  const flist = pane.querySelector('.flist');
+  const breaksEl = pane.querySelector('.breaks');
+  const base = `/api/capture/${side}`;
+  // 系统和网络库定时探网的请求，几秒一条，跟业务无关
+  const NOISE_RE = /(^|\/)(generate_204|gen_204|connectivitycheck|ncsi\.txt|ping|heartbeat)([\/?._-]|$)/i;
+
+  let openOff = null;                 // 展开的流量行
+  const detailCache = new Map();      // off -> 完整记录
+  let flowSig = '';
+  let breaksSig = '';
+  let rules = [];
+
+  function parseKv(text) {
+    const out = {};
+    for (const ln of (text || '').split('\n')) {
+      const t = ln.trim();
+      if (!t) continue;
+      const i = t.indexOf('=');
+      if (i <= 0) continue;
+      out[t.slice(0, i).trim()] = t.slice(i + 1);
+    }
+    return out;
+  }
+
+  // ---- 响应体展示 ----
+  // 看起来像 JSON 就美化，也可以切回原文；响应体高度用底部手柄拖动调，双击复位。
+  // 高度偏好全局一份（mirrorRespH），JSON/原文偏好也是（mirrorJsonRaw）。
+  const RESP_H_KEY = 'mirrorRespH';
+  const RESP_H_DEFAULT = 240;
+  let respMaxH = RESP_H_DEFAULT;
+  try {
+    const saved = Number(localStorage.getItem(RESP_H_KEY));
+    if (saved >= 60) respMaxH = saved;
+  } catch (e) {}
+
+  // 自己扫 token 格式化而不是 JSON.parse 再 stringify：19 位的订单号 / userId
+  // 一旦变成 JS number 就会丢精度，美化时必须照抄原文数字。JSON.parse 只用来验语法。
+  function jsonHtml(raw) {
+    const t = (raw || '').trim();
+    if (!t || (t[0] !== '{' && t[0] !== '[')) return null;
+    try { JSON.parse(t); } catch (e) { return null; }
+    const re = /("(?:\\.|[^"\\])*")|(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}\[\],:])/g;
+    const toks = [];
+    let m;
+    while ((m = re.exec(t))) toks.push({ s: m[1], n: m[2], l: m[3], p: m[4] });
+    let out = '', depth = 0;
+    const pad = () => '  '.repeat(depth);
+    for (let k = 0; k < toks.length; k++) {
+      const tk = toks[k], next = toks[k + 1];
+      if (tk.p) {
+        if (tk.p === '{' || tk.p === '[') {
+          if (next && (next.p === '}' || next.p === ']')) { out += tk.p + next.p; k++; }  // 空对象/空数组
+          else { depth++; out += tk.p + '\n' + pad(); }
+        } else if (tk.p === '}' || tk.p === ']') {
+          depth--; out += '\n' + pad() + tk.p;
+        } else if (tk.p === ',') {
+          out += ',\n' + pad();
+        } else {                       // ':'
+          out += ': ';
+        }
+      } else if (tk.s) {
+        const isKey = next && next.p === ':';
+        out += `<span class="${isKey ? 'jkey' : 'jstr'}">${esc(tk.s)}</span>`;
+      } else if (tk.n) {
+        out += `<span class="jnum">${esc(tk.n)}</span>`;
+      } else if (tk.l) {
+        out += `<span class="${tk.l === 'null' ? 'jnull' : 'jbool'}">${tk.l}</span>`;
+      }
+    }
+    return out;
+  }
+
+  function rawMode() {
+    try { return localStorage.getItem('mirrorJsonRaw') === '1'; } catch (e) { return false; }
+  }
+
+  function renderResp(pre, rec) {
+    const raw = rec.resp_body || '';
+    const pretty = raw ? jsonHtml(raw) : null;      // null = 不是 JSON
+    const usePretty = pretty !== null && !rawMode();
+    pre.innerHTML = !raw ? '（空）' : (usePretty ? pretty : esc(raw));
+    const btn = pre.parentElement.querySelector('.jmode');
+    if (btn) {
+      btn.classList.toggle('on', usePretty);
+      btn.textContent = usePretty ? 'JSON' : '原文';
+      btn.disabled = pretty === null;
+      btn.title = pretty === null ? '响应体不是 JSON，只能看原文'
+        : (usePretty ? '当前是 JSON 美化视图，点击看原文' : '当前是原文，点击切回 JSON 美化');
+    }
+  }
+
+  // 底部手柄拖高响应体：只改 max-height，内容短时不会被强行撑高
+  function bindRespGrip(gripEl, pre) {
+    let d = null;
+    gripEl.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      d = { y: e.clientY, h: pre.getBoundingClientRect().height, moved: false };
+      gripEl.setPointerCapture(e.pointerId);
+      activeDoc().body.classList.add('rresizing');
+    });
+    gripEl.addEventListener('pointermove', e => {
+      if (!d) return;
+      if (Math.abs(e.clientY - d.y) >= 2) d.moved = true;
+      if (!d.moved) return;
+      const h = Math.max(60, Math.min(d.h + (e.clientY - d.y), 1600));
+      d.h2 = h;
+      // 内容比目标高度矮时也撑开，拖动才有即时反馈；松手后再放掉 min-height
+      pre.style.minHeight = h + 'px';
+      pre.style.maxHeight = h + 'px';
+    });
+    const end = () => {
+      if (!d) return;
+      const moved = d.moved, h2 = d.h2;
+      d = null;
+      activeDoc().body.classList.remove('rresizing');
+      if (moved && h2) {
+        respMaxH = Math.round(h2);
+        try { localStorage.setItem(RESP_H_KEY, String(respMaxH)); } catch (e) {}
+      }
+      pre.style.minHeight = '';
+      pre.style.maxHeight = respMaxH + 'px';
+    };
+    gripEl.addEventListener('pointerup', end);
+    gripEl.addEventListener('pointercancel', end);
+    gripEl.addEventListener('dblclick', () => {
+      respMaxH = RESP_H_DEFAULT;
+      pre.style.minHeight = '';
+      pre.style.maxHeight = respMaxH + 'px';
+      try { localStorage.removeItem(RESP_H_KEY); } catch (e) {}
+      toast('响应体高度已恢复默认');
+    });
+  }
+
+  function shq(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+
+  // 从完整记录还原一条 curl：用抓到的请求头与请求体，去掉 curl 自己会处理的头
+  function buildCurl(rec) {
+    const lines = [`curl -X ${String(rec.method || 'GET').toUpperCase()} ${shq(rec.url)}`];
+    const skip = new Set(['host', 'content-length', 'connection']);
+    for (const [k, v] of Object.entries(rec.req_headers || {})) {
+      if (skip.has(k.toLowerCase())) continue;
+      lines.push(`  -H ${shq(k + ': ' + v)}`);
+    }
+    if (rec.req_body) lines.push(`  --data-raw ${shq(rec.req_body)}`);
+    return lines.join(' \\\n');
+  }
+
+  async function copyText(text, okMsg) {
+    try {
+      await activeClipboard().writeText(text);
+      toast(okMsg);
+    } catch (e) { toast('复制失败：' + e.message, true); }
+  }
+
+  // ---- 断点卡片 ----
+  function renderBreaks(list) {
+    const sig = list.map(b => b.id).join(',');
+    if (sig !== breaksSig) {
+      // 用元素所在文档判断焦点：钉住后内容在置顶小窗里，标签页的 activeElement 是空的
+      const active = breaksEl.ownerDocument.activeElement;
+      if (active && breaksEl.contains(active) && breaksSig) return;  // 用户正在编辑时不重建
+      breaksSig = sig;
+      breaksEl.innerHTML = '';
+      for (const b of list) {
+        const card = document.createElement('div');
+        card.className = 'bcard';
+        card.dataset.id = b.id;
+        card.innerHTML = `
+          <div class="bh">
+            <span class="tag">${b.stage === 'request' ? '请求断点' : '响应断点'}</span>
+            <b>${esc(b.method)}</b><span>${esc(b.url)}</span>
+            <span class="left">${b.remaining}s</span>
+          </div>
+          <div class="lbl">${b.stage === 'request'
+            ? '请求体（可编辑）。要改这条的返回，请另打「响应断点」——本请求放行后它才会命中；点 Mock 则直接回包、不再发请求'
+            : '响应体（可编辑）。改完点放行；点 Mock 用这里的内容替换返回'}</div>
+          <textarea class="bbody" spellcheck="false">${esc(b.body || '')}</textarea>
+          <div class="row">
+            <span class="lbl">改参数 k=v（换行分隔）</span>
+            <input class="bset" size="26" placeholder="amount=1">
+            <span class="lbl">删除</span>
+            <input class="bdel" size="10" placeholder="fee,fxRate">
+          </div>
+          <div class="row">
+            <button class="bRel primary">放行（应用修改）</button>
+            <button class="bMock">Mock：不请求，直接回</button>
+            <input class="bmstatus" size="4" value="200" title="mock 状态码">
+          </div>`;
+        card.querySelector('.bRel').onclick = () => decide(b, 'release', card);
+        card.querySelector('.bMock').onclick = () => decide(b, 'mock', card);
+        breaksEl.appendChild(card);
+      }
+    } else {
+      // 只刷新倒计时
+      const map = new Map(list.map(b => [b.id, b.remaining]));
+      breaksEl.querySelectorAll('.bcard').forEach(c => {
+        const l = c.querySelector('.left');
+        if (l && map.has(c.dataset.id)) l.textContent = map.get(c.dataset.id) + 's';
+      });
+    }
+  }
+
+  async function decide(b, action, card) {
+    const body = card.querySelector('.bbody').value;
+    const set = parseKv(card.querySelector('.bset').value);
+    const del = card.querySelector('.bdel').value.split(',').map(s => s.trim()).filter(Boolean);
+    const payload = { action, set, remove: del };
+    // body 只在用户真的改过时才回传：否则会把「改参数」的结果整体覆盖掉
+    if (body !== (b.body || '')) payload.body = body;
+    if (action === 'mock') {
+      payload.mock_status = parseInt(card.querySelector('.bmstatus').value || '200', 10);
+      payload.mock_body = body;                 // mock 时 body 就是直接返回的内容
+    }
+    try {
+      await api(`${base}/break/${b.id}`, { method: 'POST', body: JSON.stringify(payload) });
+      toast(action === 'mock' ? '已 Mock 放行' : '已放行');
+      breaksSig = '';                            // 强制重建
+      pollBreaks();
+    } catch (e) { toast('断点操作失败：' + e.message, true); }
+  }
+
+  async function pollBreaks() {
+    try {
+      const j = await api(`${base}/breaks`);
+      renderBreaks(j.breaks || []);
+    } catch (e) { /* 服务没起来时静默 */ }
+  }
+
+  // ---- 断点/规则 chips ----
+  function renderRuleChips() {
+    let box = pane.querySelector('.prules');
+    const brk = rules.filter(r => r.break);
+    if (!brk.length) { if (box) box.remove(); return; }
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'prules';
+      breaksEl.after(box);
+    }
+    box.innerHTML = '';
+    // 同一个阶段 + 路径可能在规则文件里躺着好几条（重复点「打断点」、或者手工加过），
+    // 逐条铺开只会把有限的一行挤满。这里按「阶段 + 路径」合并成一条，用 ×N 标出重复，
+    // 点 × 一次把这一组都删掉。
+    const groups = new Map();
+    for (const r of brk) {
+      const k = `${r.break}|${r.path}`;
+      if (!groups.has(k)) groups.set(k, { r, ids: [] });
+      groups.get(k).ids.push(r.id);
+    }
+    for (const { r, ids } of groups.values()) {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      const n = ids.length > 1 ? ` <b class="chipn" title="同一条规则有 ${ids.length} 份，点 × 全部删除">×${ids.length}</b>` : '';
+      chip.innerHTML = `${esc(r.break === 'request' ? '断请求' : '断响应')} · ${esc(r.path)}${n} <button title="删除规则${ids.length > 1 ? '（整组）' : ''}">×</button>`;
+      chip.querySelector('button').onclick = async () => {
+        try {
+          let last = null;
+          for (const id of ids) {
+            last = await api(`${base}/rules`, { method: 'POST', body: JSON.stringify({ delete: id }) });
+          }
+          rules = (last && last.rules) || [];
+          renderRuleChips();
+          toast(ids.length > 1 ? `已删除 ${ids.length} 条重复的断点规则` : '已删除断点规则');
+        } catch (e) { toast('删除失败：' + e.message, true); }
+      };
+      box.appendChild(chip);
+    }
+  }
+
+  async function addBreakRule(method, path, stage) {
+    const p = path.split('?')[0];
+    // 同一条件重复加只会多出无用的 chip（而且先命中的那条会一直扣住请求），这里直接挡住
+    if (rules.some(r => r.break === stage && r.path === p &&
+        (!r.method || r.method.toUpperCase() === method.toUpperCase()))) {
+      toast(`这条已经打过${stage === 'request' ? '请求' : '响应'}断点了，等卡片出现就行`);
+      return;
+    }
+    const rule = { method, path: p, break: stage, break_timeout: 120 };
+    try {
+      const j = await api(`${base}/rules`, { method: 'POST', body: JSON.stringify({ rule }) });
+      rules = j.rules || [];
+      renderRuleChips();
+      toast(j.duplicate
+        ? `这条${stage === 'request' ? '请求' : '响应'}断点已存在`
+        : `已打断点（${stage === 'request' ? '请求' : '响应'}）：让 App 再触发这条请求`);
+    } catch (e) { toast('加断点失败：' + e.message, true); }
+  }
+
+  // ---- 流量列表 ----
+  async function detailHtml(off) {
+    let rec = detailCache.get(off);
+    if (!rec) {
+      rec = await api(`${base}/flow?off=${off}`);
+      detailCache.set(off, rec);
+    }
+    const reqH = Object.entries(rec.req_headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+    const respH = Object.entries(rec.resp_headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+    const edit = (rec.rewritten || []).length ? `<h4>已改写</h4><pre>${esc(rec.rewritten.join('\n'))}</pre>` : '';
+    const brk = rec.break ? `<h4>断点</h4><pre>${esc(JSON.stringify(rec.break))}</pre>` : '';
+    const trunc = rec.resp_truncated
+      ? '<span class="trunc" title="抓包时单条 body 最多记录 16KB，超出的部分没有抓到">已截断</span>' : '';
+    return `
+      <div class="fdetail" data-off="${off}">
+        <div class="url">${esc(rec.method)} ${esc(rec.url)}</div>
+        <h4>请求头</h4><pre>${esc(reqH)}</pre>
+        <h4>请求体</h4><pre>${esc(rec.req_body || '（空）')}</pre>
+        <h4>响应头</h4><pre>${esc(respH)}</pre>
+        <div class="bh4"><h4>响应体</h4>${trunc}<span class="sp"></span>
+          <button class="mini jmode"></button>
+          <button class="mini ccurl" title="复制这条请求的 curl 命令">复制 curl</button>
+          <button class="mini cbody" title="复制响应体原文">复制体</button>
+        </div>
+        <pre class="respbody"></pre>
+        <div class="rgrip" title="拖动放大/缩小响应体；双击恢复默认高度"></div>
+        ${edit}${brk}
+        <div class="row">
+          <button class="bk req">这条请求上打断点（编辑参数）</button>
+          <button class="bk resp">这条响应上打断点（编辑返回）</button>
+        </div>
+      </div>`;
+  }
+
+  async function openDetail(row, off) {
+    const cur = flist.querySelector('.fdetail');
+    if (cur) cur.remove();
+    try {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = await detailHtml(off);
+      const det = wrap.firstElementChild;
+      const rec = detailCache.get(off);
+      const pre = det.querySelector('pre.respbody');
+      pre.style.maxHeight = respMaxH + 'px';
+      renderResp(pre, rec);
+      det.querySelector('.jmode').onclick = () => {
+        try { localStorage.setItem('mirrorJsonRaw', rawMode() ? '0' : '1'); } catch (e) {}
+        renderResp(pre, rec);
+      };
+      det.querySelector('.ccurl').onclick = () => copyText(buildCurl(rec), '已复制 curl 命令');
+      det.querySelector('.cbody').onclick = () => copyText(rec.resp_body || '', '已复制响应体');
+      bindRespGrip(det.querySelector('.rgrip'), pre);
+      det.querySelector('.bk.req').onclick = () => addBreakRule(rec.method, rec.path, 'request');
+      det.querySelector('.bk.resp').onclick = () => addBreakRule(rec.method, rec.path, 'response');
+      row.after(det);
+    } catch (e) { toast('取详情失败：' + e.message, true); }
+  }
+
+  async function toggleDetail(row, off) {
+    if (openOff === off) {
+      openOff = null;
+      const cur = flist.querySelector('.fdetail');
+      if (cur) cur.remove();
+      row.classList.remove('sel');
+      return;
+    }
+    openOff = off;
+    flist.querySelectorAll('.frow.sel').forEach(r => r.classList.remove('sel'));
+    row.classList.add('sel');
+    await openDetail(row, off);
+  }
+
+  async function pollFlows() {
+    const st = await api(`${base}/status`).catch(() => ({}));
+    const running = !!st.running;
+    const clearedAt = st.cleared_at;
+    fdot.className = 'dot ' + (running ? 'ok' : (st.flows_bytes ? 'warn' : ''));
+    fstat.textContent = (running ? '' : '未启动 · ') +
+      `${Math.round((st.flows_bytes || 0) / 1024)} KB · 规则 ${st.rules || 0}`;
+    const q = filter.value.trim();
+    const hq = hostFilter.value.trim();
+    const onlyApi = apiOnly.checked;
+    const noNoise = hideNoise ? hideNoise.checked : true;
+    // 面板拉高后按可见行数多取一些历史（上限 500），滚动就能翻到更早的流量
+    const visRows = Math.max(3, Math.floor((pane.clientHeight - 56) / 26));
+    const lim = Math.min(500, Math.max(80, visRows * 6));
+    const j = await api(`${base}/flows?limit=${lim}&path=${encodeURIComponent(q)}&host=${encodeURIComponent(hq)}${onlyApi ? '&api_only=1' : ''}`).catch(() => null);
+    if (!j) return;
+    const allRows = j.flows || [];
+    // generate_204 之类是系统在探网，几秒一条，会把真正的业务接口顶到看不见。
+    // 默认关掉；单独计数，方便在状态行说明「被折叠了几条」。
+    const isNoise = r => NOISE_RE.test(r.path || r.url || '');
+    const rows = noNoise ? allRows.filter(r => !isNoise(r)) : allRows;
+    const folded = allRows.length - rows.length;
+    const sig = (allRows.length ? allRows[0].off + ':' + allRows.length : 'empty') + ':' + rows.length + ':' + q + ':' + hq + ':' + onlyApi + ':' + noNoise + ':' + running;
+    if (sig === flowSig) return;
+    flowSig = sig;
+    if (!rows.length) {
+      const detail = [
+        'App 发出请求后这里会自动出现',
+        onlyApi ? '「只看接口」已隐藏静态资源，取消勾选可看全部' : '',
+        noNoise && folded ? `${folded} 条心跳/探测请求已折叠，取消「隐藏心跳」可看` : '',
+        q || hq ? '当前有过滤词，换个词试试' : '',
+        clearedAt ? '列表被清除过，点「清除」可再次清空' : ''
+      ].filter(Boolean).join('；');
+      flist.innerHTML = running
+        ? `<div class="fempty" title="${esc(detail)}"><div class="fetitle">暂无${onlyApi ? '接口' : ''}流量</div><div>${esc(detail.split('；')[0])}${folded ? `　·　已折叠 ${folded} 条心跳` : ''}</div></div>`
+        : `<div class="fempty" title="启动抓包后这里会自动出现该端的请求"><div class="fetitle">抓包未启动</div><div>运行 <code>app_capture.py start --side ${side}</code></div></div>`;
+      return;
+    }
+    flist.innerHTML = rows.map(r => `
+      <div class="frow" data-off="${r.off}">
+        <span class="t">${hhmmss(r.ts)}</span>
+        <span class="${codeCls(r.status)}">${r.status ?? 'ERR'}</span>
+        <span>${esc(r.method)}</span>
+        <span class="p" title="${esc(r.url)}">${esc(r.path || r.url)}${r.break ? ' ⏸' : ''}${(r.rewritten || []).length ? ' ✎' : ''}</span>
+        <span class="t">${r.ms != null ? r.ms + 'ms' : ''}</span>
+      </div>`).join('');
+    flist.querySelectorAll('.frow').forEach(row => {
+      row.onclick = () => toggleDetail(row, Number(row.dataset.off));
+    });
+    // 轮询会重画整个列表：已展开的详情按 off 恢复，别让新流量把正在看的内容顶掉
+    if (openOff != null) {
+      const row = flist.querySelector(`.frow[data-off="${openOff}"]`);
+      if (row) { row.classList.add('sel'); openDetail(row, openOff); }
+      else openOff = null;
+    }
+  }
+
+  filter.addEventListener('input', () => { flowSig = ''; });
+  hostFilter.addEventListener('input', () => { flowSig = ''; });
+  apiOnly.addEventListener('change', () => { flowSig = ''; });
+  if (hideNoise) hideNoise.addEventListener('change', () => { flowSig = ''; });
+
+  // 清除：服务端只记一个「从此刻起」的时间戳，列表立刻空，刷新后仍空；
+  // flows.jsonl 不动（断点、规则、已抓到的数据都还在）。
+  clearBtn.onclick = async () => {
+    try {
+      await api(`${base}/clear`, { method: 'POST', body: '{}' });
+      detailCache.clear();
+      openOff = null;
+      flowSig = '';
+      await pollFlows();
+      toast('已清除当前流量列表');
+    } catch (e) { toast('清除失败：' + e.message, true); }
+  };
+
+  // ---- 高度拖拽：抓面板顶部手柄上拉展开、下拉收起；双击恢复自适应 ----
+  // 高度按端记在浏览器里（mirrorFlowsH）；折叠时临时让位给设备画面，展开后回到设定高度。
+  const grip = pane.querySelector('.fgrip');
+  const FLOWS_MIN = 120, DEVICE_MIN = 160, COL_GAP = 14;
+  const H_KEY = 'mirrorFlowsH';
+  let heights = {};
+  try { heights = JSON.parse(localStorage.getItem(H_KEY) || '{}') || {}; } catch (e) {}
+  let drag = null;
+
+  function maxFlowH() {
+    const col = pane.parentElement;
+    return Math.max(FLOWS_MIN, (col ? col.clientHeight : 640) - COL_GAP - DEVICE_MIN);
+  }
+  function applyFlowH() {
+    if (pane.classList.contains('folded') || !heights[side]) {
+      pane.style.flex = ''; pane.style.height = ''; pane.style.minHeight = '';
+      return;
+    }
+    const h = Math.min(Math.max(heights[side], FLOWS_MIN), maxFlowH());
+    pane.style.flex = '0 0 auto';
+    pane.style.height = h + 'px';
+    pane.style.minHeight = FLOWS_MIN + 'px';
+  }
+  function saveFlowH(h) {
+    if (h) heights[side] = Math.round(h); else delete heights[side];
+    try { localStorage.setItem(H_KEY, JSON.stringify(heights)); } catch (e) {}
+  }
+  function endFlowDrag() {
+    if (!drag) return;
+    const moved = drag.moved;
+    drag = null;
+    activeDoc().body.classList.remove('fresizing');
+    if (moved) saveFlowH(pane.getBoundingClientRect().height);
+    applyFlowH();
+  }
+
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (pane.classList.contains('folded')) setFold(false);
+    drag = { y: e.clientY, h: pane.getBoundingClientRect().height, moved: false };
+    grip.setPointerCapture(e.pointerId);
+    activeDoc().body.classList.add('fresizing');
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    if (Math.abs(drag.y - e.clientY) >= 2) drag.moved = true;
+    if (!drag.moved) return;
+    const h = Math.min(Math.max(drag.h + (drag.y - e.clientY), FLOWS_MIN), maxFlowH());
+    pane.style.flex = '0 0 auto';
+    pane.style.height = h + 'px';
+    pane.style.minHeight = FLOWS_MIN + 'px';
+  });
+  grip.addEventListener('pointerup', endFlowDrag);
+  grip.addEventListener('pointercancel', endFlowDrag);
+  grip.addEventListener('dblclick', () => {
+    saveFlowH(null);
+    drag = null;
+    activeDoc().body.classList.remove('fresizing');
+    applyFlowH();
+    toast('接口面板高度已恢复自适应');
+  });
+  window.addEventListener('resize', applyFlowH);
+  resizeFns.push(applyFlowH);   // 钉住的小窗尺寸变了也要重排
+
+  // 收起：只留标题栏一行，让上方设备画面更大。状态存在浏览器里，刷新保持。
+  // 点按钮或标题栏空白处都能切换；输入框/其他按钮上的点击不算。
+  const FOLD_KEY = 'mirrorFold';
+  let foldPrefs = {};
+  try { foldPrefs = JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}; } catch (e) {}
+
+  function setFold(v) {
+    pane.classList.toggle('folded', v);
+    foldBtn.textContent = v ? '▸ 展开' : '▾ 收起';
+    foldBtn.title = v ? '展开接口面板' : '收起接口面板，让上方画面更大（点标题栏空白处也行）';
+    foldPrefs[side] = v;
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify(foldPrefs)); } catch (e) {}
+    applyFlowH();
+  }
+  setFold(!!foldPrefs[side]);
+  foldBtn.onclick = (e) => { e.stopPropagation(); setFold(!pane.classList.contains('folded')); };
+  pane.querySelector('.bar').addEventListener('click', (e) => {
+    if (e.target.closest('input,button,label')) return;
+    setFold(!pane.classList.contains('folded'));
+  });
+
+  // ---- 轮询 ----
+  (async function loopFlow() {
+    while (true) {
+      try { await pollFlows(); } catch (e) { /* token 失效时顶部已提示 */ }
+      await sleep(2000);
+    }
+  })();
+  (async function loopBreaks() {
+    while (true) {
+      try { await pollBreaks(); } catch (e) {}
+      await sleep(1200);
+    }
+  })();
+  // 规则也可能被命令行/另一个标签页改掉，定期同步一次（内容没变就不重绘）
+  let rulesSig = '';
+  (async function loopRules() {
+    while (true) {
+      try {
+        const j = await api(`${base}/rules`);
+        const next = j.rules || [];
+        const sig = JSON.stringify(next);
+        if (sig !== rulesSig) {
+          rulesSig = sig;
+          rules = next;
+          renderRuleChips();
+        }
+      } catch (e) { /* 服务没起来时静默 */ }
+      await sleep(5000);
+    }
+  })();
+});
+
+// ================= QA 工具面板：外部 QA 工具白名单脚本 =================
+(function initTools() {
+  const pane = $('#toolsPane');
+  if (!pane) return;
+  const list = $('#tlist');
+  const stat = $('#toolsStat');
+  const dot = $('#toolsDot');
+  const hint = $('#toolsHint');
+  const foldBtn = pane.querySelector('.tfold');
+  const FOLD_KEY = 'mirrorToolsFolded';
+
+  function setFold(folded) {
+    pane.classList.toggle('folded', folded);
+    foldBtn.textContent = folded ? '▸ 展开' : '▾ 收起';
+    try { localStorage.setItem(FOLD_KEY, folded ? '1' : '0'); } catch (e) {}
+  }
+  setFold(localStorage.getItem(FOLD_KEY) === '1');
+  foldBtn.onclick = (e) => { e.stopPropagation(); setFold(!pane.classList.contains('folded')); };
+  pane.querySelector('.bar').addEventListener('click', (e) => {
+    if (e.target.closest('button')) return;
+    setFold(!pane.classList.contains('folded'));
+  });
+
+  const storeKey = id => 'mirrorTools:' + id;
+  function savedValues(id) {
+    try { return JSON.parse(localStorage.getItem(storeKey(id)) || '{}'); } catch (e) { return {}; }
+  }
+
+  // 与服务端 build_argv 同序，仅作预览；真正执行的 argv 由服务端重新拼
+  function cmdOf(t, vals) {
+    const parts = [t.cmd_prefix];
+    t.args.forEach(a => {
+      const v = vals[a.key];
+      if (a.kind === 'bool') { if (v && a.flag) parts.push(a.flag); return; }
+      if (v == null || String(v).trim() === '') return;
+      if (a.pos) parts.push(String(v));
+      else parts.push(a.flag, String(v));
+    });
+    return '$ ' + parts.join(' ');
+  }
+
+  function renderEmpty(html) { list.innerHTML = `<div class="tempty">${html}</div>`; }
+
+  function render(j) {
+    if (!j.ok) {
+      dot.className = 'dot bad';
+      stat.textContent = '未找到脚本目录';
+      hint.textContent = 'qa-tools';
+      renderEmpty('没找到 <b>qa-tools/scripts</b>。在 <code>~/.mirror/mirror.env</code> 里加一行 ' +
+        '<code>MIRROR_QA_TOOLS=/path/to/qa-tools/scripts</code>，' +
+        '然后跑 <code>restart-mirror</code>（或重跑 <code>mirror_bootstrap.py install</code>）。');
+      return;
+    }
+    dot.className = 'dot ok';
+    stat.textContent = j.tools.length + ' 个工具';
+    hint.textContent = j.dir;
+    hint.title = j.dir;
+    list.innerHTML = '';
+    if (!j.tools.length) return renderEmpty('没有工具。');
+
+    j.tools.forEach(t => {
+      const card = document.createElement('div');
+      card.className = 'tcard';
+      const vals = savedValues(t.id);
+      const fields = t.args.map(a => {
+        const v = vals[a.key] != null ? vals[a.key] : (a.default != null ? a.default : '');
+        if (a.kind === 'bool') {
+          return `<label class="${a.required ? 'req' : ''}"><input type="checkbox" data-k="${esc(a.key)}"` +
+            `${v ? ' checked' : ''}> ${esc(a.label)}</label>`;
+        }
+        if (a.kind === 'select') {
+          const opts = (a.choices || ['']).map(c =>
+            `<option value="${esc(c)}"${String(c) === String(v) ? ' selected' : ''}>${esc(c || '（默认）')}</option>`).join('');
+          return `<label class="${a.required ? 'req' : ''}">${esc(a.label)} ` +
+            `<select data-k="${esc(a.key)}">${opts}</select></label>`;
+        }
+        return `<label class="${a.required ? 'req' : ''}">${esc(a.label)} ` +
+          `<input type="text" data-k="${esc(a.key)}" value="${esc(v)}" placeholder="${esc(a.ph || '')}" ` +
+          `autocomplete="off" spellcheck="false"></label>`;
+      }).join('');
+
+      card.innerHTML = `
+        <div class="th">
+          <b>${esc(t.name)}</b>
+          <span class="tag ${esc(t.safety)}">${esc(t.safety_label)}</span>
+          <span class="tdesc">${esc(t.desc)}</span>
+          <button class="run primary">运行 ▸</button>
+        </div>
+        <div class="tfields">${fields}</div>
+        <div class="tcmd"></div>
+        <pre class="tout"></pre>`;
+
+      const runBtn = card.querySelector('.run');
+      const cmdEl = card.querySelector('.tcmd');
+      const out = card.querySelector('.tout');
+      const inputs = [...card.querySelectorAll('[data-k]')];
+
+      const collect = () => {
+        const v = {};
+        inputs.forEach(i => { v[i.dataset.k] = i.type === 'checkbox' ? i.checked : i.value.trim(); });
+        try { localStorage.setItem(storeKey(t.id), JSON.stringify(v)); } catch (e) {}
+        return v;
+      };
+      const refreshCmd = () => { cmdEl.textContent = cmdOf(t, collect()); };
+      inputs.forEach(i => { i.addEventListener('input', refreshCmd); i.addEventListener('change', refreshCmd); });
+      refreshCmd();
+
+      runBtn.onclick = async () => {
+        const values = collect();
+        runBtn.disabled = true;
+        runBtn.textContent = '运行中…';
+        card.classList.add('running');
+        out.className = 'tout show';
+        out.textContent = '运行中…（脚本跑完才回显）';
+        try {
+          const r = await api('/api/tools/run', {
+            method: 'POST', body: JSON.stringify({ id: t.id, values }),
+          });
+          const parts = [];
+          if (r.cmd) parts.push('$ ' + r.cmd);
+          if (r.error) parts.push('⚠ ' + r.error);
+          if (r.stdout) parts.push(r.stdout.replace(/\s+$/, ''));
+          if (r.stderr) parts.push('[stderr]\n' + r.stderr.replace(/\s+$/, ''));
+          out.textContent = parts.join('\n\n');
+          const code = document.createElement('span');
+          code.className = 'tcode ' + (r.ok ? 'ok' : 'bad');
+          code.textContent = `退出码 ${r.code == null ? '—' : r.code} · ${r.secs}s`;
+          out.appendChild(code);
+          toast(t.name + '：' + (r.ok ? '成功' : '失败'), !r.ok);
+        } catch (e) {
+          out.textContent = '运行失败：' + e.message;
+          out.className = 'tout show';
+          toast(t.name + ' 运行失败：' + e.message, true);
+        } finally {
+          card.classList.remove('running');
+          runBtn.disabled = false;
+          runBtn.textContent = '运行 ▸';
+        }
+      };
+
+      list.appendChild(card);
+    });
+  }
+
+  api('/api/tools')
+    .then(render)
+    .catch(e => {
+      dot.className = 'dot bad';
+      stat.textContent = '读取失败';
+      renderEmpty('读取工具清单失败：' + esc(e.message));
+    });
+})();
+
+// ================= 钉住：整页搬进置顶小窗 =================
+// Chrome/Edge 的 Document Picture-in-Picture 是系统级置顶窗口。这里把 body 的子
+// 节点整体「搬」进去（不是复制），按钮事件、截图轮询、断点、录制全都照常，只是
+// 显示位置换了；关小窗（或点「已钉住」）时按原顺序搬回来，标签页留在后台即可。
+const pinBtn = $('#pinBtn');
+const PIN_TITLE = pinBtn.title;
+let pinnedNodes = [];
+
+function copyPageStyles(doc) {
+  for (const node of document.querySelectorAll('link[rel="stylesheet"], style')) {
+    doc.head.appendChild(node.cloneNode(true));
+  }
+  doc.title = '实机操作台';
+}
+
+function onPipResize() {
+  for (const fn of resizeFns) { try { fn(); } catch (e) {} }
+}
+
+function pinConsole() {
+  // 初始尺寸只是建议：Chrome 会按自己的规则开窗（macOS 上不管传多少都开在
+  // 约 1210×786），之后用右下角把手或标题栏的 小/中/大 调整。别请求超过当前屏幕，
+  // 免得跨屏。上次调好的尺寸作为建议传进去，能生效就省一次手动调整。
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(PIP_SIZE_KEY) || 'null'); } catch (e) {}
+  const opts = {
+    width: Math.max(480, Math.min(saved && saved.w > 0 ? saved.w : 1000, screen.availWidth - 40)),
+    height: Math.max(360, Math.min(saved && saved.h > 0 ? saved.h : 720, screen.availHeight - 60)),
+  };
+  return documentPictureInPicture.requestWindow(opts).then(pip => {
+    pipWin = pip;
+    copyPageStyles(pip.document);
+    pinnedNodes = [...document.body.children];
+    for (const el of pinnedNodes) pip.document.body.appendChild(el);
+    pip.document.addEventListener('keydown', onKbdKeydown);
+    pip.addEventListener('resize', onPipResize);
+    pip.addEventListener('pagehide', unpinConsole, { once: true });
+    showPinPlaceholder();            // 原标签页留一句「可以收进后台」的说明
+    // 小窗被系统或用户关掉时 pagehide 不一定会来（窗口被整块销毁就收不到），
+    // 靠这个轮询把内容搬回本页，否则原标签页会只剩一块「已钉住」的提示。
+    if (pipWatch) clearInterval(pipWatch);
+    pipWatch = setInterval(() => {
+      let gone = false;
+      try { gone = !pipWin || pipWin.closed; } catch (e) { gone = true; }   // 读 closed 本身也可能抛
+      if (gone) { clearInterval(pipWatch); pipWatch = null; unpinConsole(); }
+    }, 700);
+    pinWindow(true).then(r => {      // 网页收不了窗口，交给本机服务最小化浏览器
+      pullPipOnScreen();             // 主窗口挪走后小窗可能被一起摆到屏幕外，拉回来
+      if (r && r.ok) {
+        const p = document.querySelector('#pinnedHint .hintbody');
+        if (p) p.textContent = '浏览器窗口已收起，只留这个置顶小窗；取消钉住时会自动还原。';
+        toast('已钉住：浏览器窗口已收起，只留这个置顶小窗');
+      } else if (r && r.need_auth) {
+        toast('已钉住。想自动收起浏览器窗口：系统设置 → 隐私与安全性 → 自动化 → 勾选 Google Chrome',
+              true, null, 6500);
+      } else {
+        toast('已钉住：切到别的应用也一直可见；取消后回到标签页');
+      }
+    });
+    pipGrip.classList.add('on');     // 右下角拖动把手
+    const ps = $('#pipSizes');       // 标题栏里的 小/中/大 尺寸档
+    if (ps) ps.classList.add('on');
+    showPipSize();
+    pinBtn.classList.add('on');
+    pinBtn.textContent = '📌 已钉住';
+    pinBtn.title = '取消钉住：把操作台搬回当前标签页并关掉小窗（点小窗的 × 也一样）';
+  });
+}
+
+// 把浏览器窗口挪到屏幕外时，Chrome 的置顶小窗有可能跟着落在屏幕外——那样本页内容
+// 已经搬走了、小窗又看不见，看着就像「钉住后什么都没了」。等系统摆完位置再量几次，
+// 跑到可见区域外就拉回来。
+function pullPipOnScreen() {
+  const fix = () => {
+    if (!pipWin || pipWin.closed) return;
+    try {
+      const w = pipWin.outerWidth, h = pipWin.outerHeight;
+      const x = pipWin.screenX, y = pipWin.screenY;
+      const off = x + w < 40 || y + h < 40 || x > screen.availWidth - 40 || y > screen.availHeight - 40;
+      if (off) pipWin.moveTo(60, 80);
+    } catch (e) { /* 关窗过程中读不到位置，忽略 */ }
+  };
+  for (const ms of [400, 1200, 2500]) setTimeout(fix, ms);
+}
+
+// 网页没有权限收起浏览器窗口，靠本机服务用 AppleScript 把「开着操作台的
+// Chrome 窗口」最小化/还原。失败（没授权、换用别的浏览器）不影响钉住本身，
+// 页面继续按「窗口留在后台」的说明走。
+function pinWindow(mini, keep) {
+  return fetch('/api/window/mini', {
+    method: 'POST',
+    headers: { 'X-K': TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mini }),
+    keepalive: !!keep,               // 关小窗触发 pagehide 时也要发得出去
+  }).then(r => r.json()).catch(() => null);
+}
+
+// 直接关标签页或刷新时也把收起的窗口放回来，否则它会一直躺在屏幕外。
+// 正常取消钉住时 unpinConsole 已经把 pipWin 清空，这里不会重复发。
+window.addEventListener('pagehide', () => {
+  if (pipWin) pinWindow(false, true);
+});
+
+// 钉住后原标签页只剩这块提示。网页没权限把浏览器窗口最小化，所以把「可以
+// 直接最小化/收进后台」说清楚，避免看着一块空页面以为坏了。
+function showPinPlaceholder() {
+  const d = document.createElement('div');
+  d.className = 'pinnedhint';
+  d.id = 'pinnedHint';
+  d.innerHTML = `
+    <div class="big">📌 操作台已钉住</div>
+    <p class="hintbody">画面和操作都搬进了置顶小窗——这个窗口可以直接最小化（⌘M）或切到后台，不用关。</p>
+    <p>要收回：点小窗里的 <b>📌 已钉住</b>，或小窗右上角的 ×，内容会自动搬回这里。</p>
+    <button id="unpinBtn">收回到本页</button>`;
+  d.querySelector('#unpinBtn').onclick = () => unpinConsole();
+  document.body.appendChild(d);
+  document.title = '已钉住 · 实机操作台';
+}
+
+// 钉住后页面内容整块挂在置顶小窗的文档里。小窗一旦被关掉，pip.document 就不可
+// 访问了，这里的每一步都可能抛错，所以先搬内容、再清监听、每步各自兜底——任何一
+// 步抛出去都会让本页只剩一块「已钉住」的提示，内容就再也回不来了。
+function unpinConsole() {
+  const pip = pipWin;
+  if (!pip && !pinnedNodes.length) return;      // 本来就没钉住
+  pipWin = null;
+  if (pipWatch) { clearInterval(pipWatch); pipWatch = null; }
+  const ph = document.getElementById('pinnedHint');
+  if (ph) ph.remove();
+  document.title = '实机操作台';
+  for (const el of pinnedNodes) { try { document.body.appendChild(el); } catch (e) {} }
+  pinnedNodes = [];
+  if (pip) {
+    try { pip.document.removeEventListener('keydown', onKbdKeydown); } catch (e) {}
+    try { pip.removeEventListener('resize', onPipResize); } catch (e) {}
+  }
+  try {
+    pipGrip.classList.remove('on');
+    const ps = $('#pipSizes');
+    if (ps) ps.classList.remove('on');
+    pinBtn.classList.remove('on');
+    pinBtn.textContent = '📌 钉住';
+    pinBtn.title = PIN_TITLE;
+  } catch (e) {}
+  pinWindow(false, true);             // 把被收进 Dock 的浏览器窗口放回来并激活
+  try { pip.close(); } catch (e) {}   // 用户点 × 关窗时已经关了，这里再调一次也无害
+}
+
+pinBtn.onclick = async () => {
+  if (pipWin) { unpinConsole(); return; }
+  if (!('documentPictureInPicture' in window)) {
+    toast('这个浏览器不支持置顶小窗（需要 Chrome/Edge 116+）；用 Chrome 打开操作台再钉住', true);
+    return;
+  }
+  try {
+    await pinConsole();
+  } catch (e) {
+    toast('钉住失败：' + (e.message || e), true);
+  }
+};
+
+// ---- 拖动右下角把手调整小窗大小 ----
+// 两个浏览器约束（实测）：resizeTo 设的是窗口外框尺寸（含标题栏）；Chrome 把置顶
+// 小窗限制在约屏幕面积的 1/4 以内，超出时按请求的宽高比悄悄缩放。所以拖动时逐次
+// 调用并读回真实尺寸显示；往外拖却不变大（顶到上限）时，松手给一句说明。
+// resizeTo 要求用户手势——pointerdown 授予的 user activation 够整段拖动用；拖动按
+// 屏幕坐标算增量（窗口变大时指针相对窗口的位置会变，屏幕坐标不变）。
+const pipGrip = $('#pipGrip');
+let gripDrag = null;
+let gripHintShown = false;
+
+function gripTarget(e) {
+  return {
+    w: Math.max(480, Math.round(gripDrag.w + (e.screenX - gripDrag.x))),
+    h: Math.max(360, Math.round(gripDrag.h + (e.screenY - gripDrag.y))),
+  };
+}
+function showPipSize() {
+  try {
+    const txt = pipWin.outerWidth + '×' + pipWin.outerHeight;
+    pipGrip.textContent = txt;
+    const lab = $('#pipSizeLabel');
+    if (lab) lab.textContent = txt;
+    try { localStorage.setItem(PIP_SIZE_KEY, JSON.stringify({ w: pipWin.outerWidth, h: pipWin.outerHeight })); } catch (e) {}
+  } catch (e) {}
+}
+const PIP_SIZE_KEY = 'mirrorPipSize';
+
+// ---- 小窗尺寸预设（小 / 中 / 大） ----
+// 点按钮是明确的用户手势，resizeTo 一定放行；拖动把手之外的第二种调整方式。
+// Chrome 把置顶小窗限制在约屏幕面积的四分之一，三档就是那个上限的 45% / 70% / 100%。
+function pipSizeTarget(f) {
+  const availW = screen.availWidth || 1440;
+  const availH = screen.availHeight || 900;
+  const area = availW * availH * 0.24 * f;
+  const ratio = 1.45;                      // 两端并排，偏宽
+  return {
+    w: Math.max(480, Math.round(Math.sqrt(area * ratio))),
+    h: Math.max(360, Math.round(Math.sqrt(area / ratio))),
+  };
+}
+document.querySelectorAll('[data-pipsize]').forEach(btn => {
+  btn.onclick = () => {
+    if (!pipWin || pipWin.closed) return toast('先点「📌 钉住」开小窗，再选尺寸', true);
+    const f = { s: 0.45, m: 0.7, l: 1.0 }[btn.dataset.pipsize] || 0.7;
+    const { w, h } = pipSizeTarget(f);
+    const capped = applyGripSize(w, h);
+    toast(capped ? `想要 ${w}×${h}，已到浏览器上限（约屏幕 1/4）；窗内看细节用画面上的 ＋ 放大`
+                 : `小窗尺寸：${w}×${h}`);
+  };
+});
+function applyGripSize(w, h) {
+  let capped = false;
+  try {
+    pipWin.resizeTo(w, h);
+    capped = pipWin.outerWidth * pipWin.outerHeight < w * h * 0.97;   // 被浏览器收住了
+  } catch (err) { /* 没有手势权限时忽略，松手那一下还会再试 */ }
+  try { (pipWin.requestAnimationFrame || setTimeout)(showPipSize); } catch (e) { showPipSize(); }
+  return capped;
+}
+pipGrip.addEventListener('pointerdown', e => {
+  if (!pipWin) return;
+  e.preventDefault();
+  pipGrip.setPointerCapture(e.pointerId);
+  gripDrag = { x: e.screenX, y: e.screenY, w: pipWin.outerWidth, h: pipWin.outerHeight };
+  pipGrip.classList.add('resizing');
+});
+pipGrip.addEventListener('pointermove', e => {
+  if (!gripDrag) return;
+  const { w, h } = gripTarget(e);
+  pipGrip.textContent = w + '×' + h;
+  applyGripSize(w, h);
+});
+function endGrip(e) {
+  if (!gripDrag) return;
+  const { w, h } = gripTarget(e);
+  const wantedBigger = w * h > gripDrag.w * gripDrag.h;
+  gripDrag = null;
+  pipGrip.classList.remove('resizing');
+  const capped = applyGripSize(w, h);
+  later(() => { pipGrip.textContent = '⤡'; }, 1500);
+  if (capped && wantedBigger && !gripHintShown) {
+    gripHintShown = true;
+    toast('置顶小窗最大约屏幕面积的四分之一（Chrome 限制）；窗内看细节可以用画面上的 ＋ 放大');
+  }
+}
+pipGrip.addEventListener('pointerup', endGrip);
+pipGrip.addEventListener('pointercancel', endGrip);
+
+// ================= 双端同步 =================
+// 服务端在 tap/swipe/keys 成功后按相同 fractional 参数在另一端重放一次。
+// 这里只负责开关、延迟，以及把「另一端重放失败」报出来——否则同步悄悄失效，
+// 看着像两端都点到了，实际只动了一端。
+(function initSync() {
+  const btn = $('#syncBtn');
+  const inp = $('#syncDelay');
+  if (!btn || !inp) return;
+  let st = { on: false, delay: 150, last: null };
+
+  const paint = () => {
+    btn.classList.toggle('on', !!st.on);
+    btn.textContent = st.on ? '🔗 同步：开' : '🔗 双端同步';
+    inp.hidden = !st.on;
+    try { if (activeDoc().activeElement !== inp) inp.value = st.delay; } catch (e) {}
+    btn.title = st.on
+      ? '双端同步已开启：在一端点击/滑动/打字，会按相同画面比例在另一端重放一次（再点关闭）'
+      : '双端同步：开启后在一端点击/滑动/打字，会按相同画面比例在另一端重放一次（默认关；home/back 不同步）';
+  };
+
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      st = await api('/api/sync', { method: 'POST', body: JSON.stringify({ on: !st.on, delay: st.delay }) });
+      paint();
+      toast(st.on ? '🔗 双端同步已开启：动作会镜像到另一端' : '双端同步已关闭');
+    } catch (e) {
+      toast('同步开关失败：' + e.message, true);
+    } finally { btn.disabled = false; }
+  };
+
+  inp.onchange = async () => {
+    const delay = Math.max(0, Math.min(3000, parseInt(inp.value || '150', 10) || 0));
+    try {
+      st = await api('/api/sync', { method: 'POST', body: JSON.stringify({ on: st.on, delay }) });
+      paint();
+      toast('同步延迟：' + st.delay + 'ms');
+    } catch (e) { toast('设置同步延迟失败：' + e.message, true); }
+  };
+
+  api('/api/sync').then(j => { st = j; paint(); }).catch(() => paint());
+
+  // 后台看 last：另一端掉线/报错时只提示一次（按 ts+ok 去重）
+  let lastKey = '';
+  (async function loop() {
+    while (true) {
+      await sleep(8000);
+      if (!st.on) continue;
+      try {
+        const j = await api('/api/sync');
+        st = j;
+        paint();
+        const L = j.last;
+        const k = L ? L.ts + '|' + !!L.ok : '';
+        if (k && k !== lastKey) {
+          lastKey = k;
+          if (!L.ok) toast('🔗 同步到 ' + (SIDE_NAME[L.side] || L.side) + ' 失败：' + L.error, true);
+        }
+      } catch (e) { /* token 失效时顶部已有提示 */ }
+    }
+  })();
+})();
+
+// ================= 端侧日志面板 =================
+// 服务端每端一个读取线程（Android adb logcat / iOS idevicesyslog），这里按 seq
+// 增量拉取；级别/关键字过滤全在浏览器侧做，切换过滤条件不用重新拉历史。
+// 面板收起或没开始时完全不轮询。
+document.querySelectorAll('.pane[data-logside]').forEach(pane => {
+  const side = pane.dataset.logside;
+  const dot = pane.querySelector('.ldot');
+  const startBtn = pane.querySelector('.lstart');
+  const stopBtn = pane.querySelector('.lstop');
+  const qEl = pane.querySelector('.lq');
+  const appWrap = pane.querySelector('.lappwrap');
+  const appOnly = pane.querySelector('.lapp');
+  const auto = pane.querySelector('.lauto');
+  const copyBtn = pane.querySelector('.lcopy');
+  const clearBtn = pane.querySelector('.lclear');
+  const foldBtn = pane.querySelector('.lfold');
+  const stat = pane.querySelector('.lstat');
+  const list = pane.querySelector('.llist');
+  const CRASH_RE = /FATAL EXCEPTION|ANR in |Fatal signal|SIGSEGV|SIGABRT|Terminating app due to|CrashReporter/i;
+  const levels = new Set(['E', 'W']);
+  let lines = [];
+  let after = 0;
+  let running = false;
+  let appProc = '';
+  let lastError = '';
+
+  if (side !== 'ios' && appWrap) appWrap.style.display = 'none';   // Android 行里没有进程名
+
+  const paint = () => {
+    dot.className = 'dot ' + (running ? 'ok' : (lines.length ? 'warn' : ''));
+    startBtn.hidden = running;
+    stopBtn.hidden = !running;
+    stat.textContent = `${visible().length}/${lines.length} 行` + (running ? '' : ' · 未启动');
+  };
+
+  const visible = () => {
+    const q = qEl.value.trim().toLowerCase();
+    const proc = appProc.toLowerCase();
+    return lines.filter(r => {
+      if (!levels.has(r.level)) return false;
+      if (side === 'ios' && appOnly && appOnly.checked && proc && r.proc &&
+          !r.proc.toLowerCase().includes(proc)) return false;
+      if (q && !r.text.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  };
+
+  const render = (toBottom) => {
+    const vis = visible();
+    const shown = vis.slice(-800);
+    if (!shown.length) {
+      list.innerHTML = `<div class="lempty">${running
+        ? '暂无匹配的日志（过滤条件可能太严，或设备暂时没有输出）'
+        : '点「▶ 开始」读取该端日志：' + (side === 'ios'
+          ? 'iOS 走 idevicesyslog，是全系统实时流（可用「只看 App」收窄），没有历史'
+          : 'Android 走 adb logcat，会先补最近 200 行历史再跟实时流')}</div>`;
+    } else {
+      list.innerHTML = shown.map(r =>
+        `<div class="lrow ${r.level}${CRASH_RE.test(r.text) ? ' crash' : ''}">` +
+        `<span class="lt">${hhmmss(r.ts)}</span><span class="ll">${r.level}</span>` +
+        `<span class="lm">${esc(r.text)}</span></div>`).join('');
+    }
+    if (toBottom && auto.checked) list.scrollTop = list.scrollHeight;
+    paint();
+  };
+
+  async function poll() {
+    try {
+      const j = await api(`/api/${side}/logs?after=${after}&limit=600`);
+      running = !!j.running;
+      if (j.app_proc) appProc = j.app_proc;
+      if (j.error && j.error !== lastError) {
+        lastError = j.error;
+        toast(SIDE_NAME[side] + ' 日志：' + j.error, true);
+      }
+      if ((j.seq || 0) < after) after = 0;      // 服务端重启过：序号从头开始
+      const add = j.lines || [];
+      if (add.length) {
+        lines.push(...add);
+        if (lines.length > 6000) lines = lines.slice(-5000);
+        after = add[add.length - 1].seq;
+        render(true);
+      } else if ((j.seq || 0) > after) {
+        after = j.seq;                          // 服务端丢了一段：跟上当前游标
+      }
+      paint();
+    } catch (e) { /* token 失效时顶部已提示 */ }
+  }
+
+  startBtn.onclick = async () => {
+    startBtn.disabled = true;
+    startBtn.textContent = '启动中…';
+    try {
+      const j = await api(`/api/${side}/logs/start`, { method: 'POST', body: '{}' });
+      if (!j.ok) throw new Error(j.error || '启动失败');
+      running = true;
+      toast(SIDE_NAME[side] + ' 日志已开始：' + (j.source || ''));
+      await poll();
+    } catch (e) {
+      toast(SIDE_NAME[side] + ' 日志启动失败：' + e.message, true);
+    } finally {
+      startBtn.disabled = false;
+      startBtn.textContent = '▶ 开始';
+      paint();
+    }
+  };
+
+  stopBtn.onclick = async () => {
+    stopBtn.disabled = true;
+    try {
+      await api(`/api/${side}/logs/stop`, { method: 'POST', body: '{}' });
+      running = false;
+      toast(SIDE_NAME[side] + ' 日志已停止');
+    } catch (e) {
+      toast('停止日志失败：' + e.message, true);
+    } finally {
+      stopBtn.disabled = false;
+      paint();
+    }
+  };
+
+  pane.querySelectorAll('.lv').forEach(b => {
+    b.classList.toggle('on', levels.has(b.dataset.lv));
+    b.onclick = () => {
+      const lv = b.dataset.lv;
+      if (levels.has(lv)) levels.delete(lv); else levels.add(lv);
+      b.classList.toggle('on', levels.has(lv));
+      render(false);
+    };
+  });
+
+  qEl.addEventListener('input', () => render(false));
+  if (appOnly) appOnly.addEventListener('change', () => render(false));
+
+  copyBtn.onclick = () => {
+    const txt = visible().slice(-800).map(r => `${hhmmss(r.ts)} ${r.level} ${r.text}`).join('\n');
+    if (!txt) return toast('没有可复制的日志', true);
+    activeClipboard().writeText(txt)
+      .then(() => toast('已复制日志（' + txt.split('\n').length + ' 行）'))
+      .catch(e => toast('复制失败：' + e.message, true));
+  };
+
+  clearBtn.onclick = () => { lines = []; render(false); };
+
+  // ---- 高度拖拽：抓面板顶部手柄上拉变高、下拉变矮（最少 120px）；双击恢复默认 ----
+  // 高度按端记在浏览器里（mirrorLogsH）；收起状态下手柄还在，拖一下就先展开再跟着拖。
+  const grip = pane.querySelector('.lgrip');
+  const LOG_MIN = 120;
+  const LOG_H_KEY = 'mirrorLogsH';
+  let heights = {};
+  try { heights = JSON.parse(localStorage.getItem(LOG_H_KEY) || '{}') || {}; } catch (e) {}
+  let logDrag = null;
+
+  // 日志是长文本面板：最高可拖到视口的 90%；列里放不下时整列滚动（设备画面保底 160）
+  function maxLogH() {
+    return Math.max(LOG_MIN, Math.round(innerHeight * 0.9));
+  }
+  function applyLogH() {
+    if (pane.classList.contains('folded') || !heights[side]) {
+      pane.style.flex = ''; pane.style.height = ''; pane.style.minHeight = '';
+      return;
+    }
+    const h = Math.min(Math.max(heights[side], LOG_MIN), maxLogH());
+    pane.style.flex = '0 0 auto';
+    pane.style.height = h + 'px';
+    pane.style.minHeight = LOG_MIN + 'px';
+  }
+  function saveLogH(h) {
+    if (h) heights[side] = Math.round(h); else delete heights[side];
+    try { localStorage.setItem(LOG_H_KEY, JSON.stringify(heights)); } catch (e) {}
+  }
+  function endLogDrag() {
+    if (!logDrag) return;
+    const moved = logDrag.moved;
+    logDrag = null;
+    activeDoc().body.classList.remove('fresizing');
+    if (moved) saveLogH(pane.getBoundingClientRect().height);
+    applyLogH();
+  }
+  if (grip) {
+    grip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      if (pane.classList.contains('folded')) setFold(false);
+      logDrag = { y: e.clientY, h: pane.getBoundingClientRect().height, moved: false };
+      grip.setPointerCapture(e.pointerId);
+      activeDoc().body.classList.add('fresizing');
+    });
+    grip.addEventListener('pointermove', (e) => {
+      if (!logDrag) return;
+      if (Math.abs(logDrag.y - e.clientY) >= 2) logDrag.moved = true;
+      if (!logDrag.moved) return;
+      const h = Math.min(Math.max(logDrag.h + (logDrag.y - e.clientY), LOG_MIN), maxLogH());
+      pane.style.flex = '0 0 auto';
+      pane.style.height = h + 'px';
+      pane.style.minHeight = LOG_MIN + 'px';
+      // 列里放不下时跟着滚，让手柄始终贴在指针下；否则继续上拉只会把列表撑到视口外
+      const col = pane.parentElement;
+      if (col) {
+        const g = grip.getBoundingClientRect();
+        const dy = g.top + g.height / 2 - e.clientY;
+        if (Math.abs(dy) > 1) col.scrollTop += dy;
+      }
+    });
+    grip.addEventListener('pointerup', endLogDrag);
+    grip.addEventListener('pointercancel', endLogDrag);
+    grip.addEventListener('dblclick', () => {
+      saveLogH(null);
+      logDrag = null;
+      activeDoc().body.classList.remove('fresizing');
+      applyLogH();
+      toast('设备日志面板高度已恢复默认');
+    });
+    window.addEventListener('resize', applyLogH);
+    resizeFns.push(applyLogH);      // 钉住的小窗尺寸变了也要重排
+  }
+
+  // 折叠状态：默认收起（画面优先），按端记在 localStorage
+  const FOLD_KEY = 'mirrorLogsFold';
+  let foldPrefs = {};
+  try { foldPrefs = JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}; } catch (e) {}
+  const setFold = (v) => {
+    pane.classList.toggle('folded', v);
+    foldBtn.textContent = v ? '▸ 展开' : '▾ 收起';
+    foldPrefs[side] = v;
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify(foldPrefs)); } catch (e) {}
+    applyLogH();                    // 收起时让位给画面，展开后回到拖好的高度
+  };
+  setFold(foldPrefs[side] !== false);
+  // 用户手动展开时把面板滚进可见区（矮窗口/工具面板展开时列表会在视口外）
+  const revealLogs = () => requestAnimationFrame(() => pane.scrollIntoView({ block: 'nearest' }));
+  const toggleFold = () => {
+    const v = !pane.classList.contains('folded');
+    setFold(v);
+    if (!v) revealLogs();
+  };
+  foldBtn.onclick = (e) => { e.stopPropagation(); toggleFold(); };
+  pane.querySelector('.bar').addEventListener('click', (e) => {
+    if (e.target.closest('input,button,label')) return;
+    toggleFold();
+  });
+
+  render(false);
+  // 刷新页面后服务端可能还在读：把环形缓冲里最近的接上来，并同步游标
+  api(`/api/${side}/logs?after=0&limit=400`).then(j => {
+    running = !!j.running;
+    if (j.app_proc) appProc = j.app_proc;
+    lines = j.lines || [];
+    after = lines.length ? lines[lines.length - 1].seq : (j.seq || 0);
+    render(true);
+  }).catch(() => paint());
+
+  (async function loop() {
+    while (true) {
+      if (running && !pane.classList.contains('folded')) await poll();
+      await sleep(running ? 1200 : 5000);
+    }
+  })();
+});
+
+// ================= 一键打包 Bug =================
+// 只负责收集现场并生成目录 + 提示词；建 Jira 单由 Claude 经 MCP 按团队口径处理
+// （Sub-bug、ADF 字段、按端派负责人，且建单前先给用户确认）。
+function openBugpack() {
+  const doc = activeDoc();
+  if (doc.querySelector('.bugwrap')) return;
+  const wrap = doc.createElement('div');
+  wrap.className = 'bugwrap';
+  wrap.innerHTML = `
+    <div class="bugbox">
+      <h4>🐞 打包当前现场</h4>
+      <p class="sub">收集：双端截图 · 机型/系统/App 版本 · 最近日志 · 最近接口流量 · 你填的描述，生成到
+      <code>~/.mirror/bugpacks/&lt;时间&gt;/</code>，并附一段可直接交给 Claude 的提示词。建单仍由 Claude 按团队口径处理，会先给你确认。</p>
+      <div class="fl"><div class="flh">标题</div>
+        <input type="text" class="btitle" placeholder="一句话描述问题"></div>
+      <div class="fl"><div class="flh">复现步骤<button type="button" class="mic bmic" data-f=".bsteps">🎤 语音</button></div>
+        <textarea class="bsteps" placeholder="1. 打开…&#10;2. 点击…"></textarea></div>
+      <div class="fl"><div class="flh">预期</div>
+        <textarea class="bexp" placeholder="按需求应该怎样"></textarea></div>
+      <div class="fl"><div class="flh">实际<button type="button" class="mic bmic" data-f=".bact">🎤 语音</button></div>
+        <textarea class="bact" placeholder="看到了什么、报了什么错"></textarea></div>
+      <div class="fl" style="display:flex;align-items:center;gap:8px">
+        <span style="color:var(--dim);font-size:12px">日志/流量回看</span>
+        <select class="bmin" style="width:auto">
+          <option value="5">最近 5 分钟</option>
+          <option value="10" selected>最近 10 分钟</option>
+          <option value="30">最近 30 分钟</option>
+          <option value="60">最近 60 分钟</option>
+        </select>
+      </div>
+      <div class="brow"><button class="bcancel">取消</button><button class="bgen primary">生成证据包</button></div>
+      <pre class="res"></pre>
+      <div class="brow bresbtns" hidden><button class="bcopy">复制给 Claude 的提示词</button><button class="breveal">在 Finder 打开</button></div>
+    </div>`;
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  function close() {
+    try { doc.removeEventListener('keydown', onKey); } catch (e) {}
+    wrap.remove();
+  }
+  wrap.onclick = e => { if (e.target === wrap) close(); };
+  wrap.querySelector('.bcancel').onclick = close;
+  doc.addEventListener('keydown', onKey);
+  doc.body.appendChild(wrap);
+  wrap.querySelector('.btitle').focus();
+
+  // 语音输入：Chrome 的 SpeechRecognition。钉住后点击发生在置顶小窗里，优先用
+  // 小窗的构造器（用户激活在小窗上），不支持就直接把麦克风按钮拿掉。
+  wrap.querySelectorAll('.bmic').forEach(b => {
+    const ta = wrap.querySelector(b.dataset.f);
+    const W = (pipWin && !pipWin.closed) ? pipWin : window;
+    const SR = W.SpeechRecognition || W.webkitSpeechRecognition ||
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR || !ta) { b.remove(); return; }
+    let rec = null;
+    b.onclick = () => {
+      if (rec) { try { rec.stop(); } catch (e) {} return; }
+      try {
+        rec = new SR();
+        rec.lang = 'zh-CN';
+        rec.interimResults = false;
+        rec.continuous = false;
+        rec.onresult = ev => {
+          const t = [...ev.results].map(r => r[0].transcript).join(' ').trim();
+          if (t) ta.value = (ta.value ? ta.value.replace(/\s*$/, ' ') : '') + t;
+        };
+        rec.onerror = ev => toast('语音识别失败：' + (ev.error || '未知错误'), true);
+        rec.onend = () => { rec = null; b.classList.remove('on'); b.textContent = '🎤 语音'; };
+        rec.start();
+        b.classList.add('on');
+        b.textContent = '🎤 识别中…';
+      } catch (e) {
+        rec = null;
+        toast('语音识别启动失败：' + e.message, true);
+      }
+    };
+  });
+
+  const gen = wrap.querySelector('.bgen');
+  gen.onclick = async () => {
+    const body = {
+      title: wrap.querySelector('.btitle').value.trim(),
+      steps: wrap.querySelector('.bsteps').value.trim(),
+      expected: wrap.querySelector('.bexp').value.trim(),
+      actual: wrap.querySelector('.bact').value.trim(),
+      minutes: parseInt(wrap.querySelector('.bmin').value || '10', 10),
+    };
+    if (!body.title && !body.actual && !body.steps) {
+      return toast('至少填一下标题或问题描述，证据包才有上下文', true);
+    }
+    gen.disabled = true;
+    gen.textContent = '收集并打包中…（截图 / 设备信息 / 日志 / 流量，可能要几十秒）';
+    try {
+      const j = await api('/api/bugpack', { method: 'POST', body: JSON.stringify(body) });
+      const res = wrap.querySelector('.res');
+      const files = (j.files || []).map(f =>
+        `  ${f.name}${f.bytes != null ? '  ' + f.bytes + 'B' : ''}${f.error ? '  ⚠ ' + f.error : ''}`).join('\n');
+      res.className = 'res show';
+      res.textContent = `已生成：${j.path}\n\n文件：\n${files}\n\n—— 给 Claude 的提示词 ——\n${j.prompt || ''}`;
+      wrap.dataset.packPath = j.path;
+      wrap.dataset.packPrompt = j.prompt || '';
+      wrap.querySelector('.bresbtns').hidden = false;
+      toast('🐞 证据包已生成：' + j.path, false, () => activeClipboard().writeText(j.path)
+        .then(() => toast('路径已复制')).catch(() => {}));
+    } catch (e) {
+      toast('打包失败：' + e.message, true);
+    } finally {
+      gen.disabled = false;
+      gen.textContent = '生成证据包';
+    }
+  };
+
+  wrap.querySelector('.bcopy').onclick = () => {
+    const txt = wrap.dataset.packPrompt || '';
+    if (!txt) return toast('先生成证据包', true);
+    activeClipboard().writeText(txt)
+      .then(() => toast('提示词已复制，粘给 Claude 即可'))
+      .catch(e => toast('复制失败：' + e.message, true));
+  };
+  wrap.querySelector('.breveal').onclick = async () => {
+    try {
+      await api('/api/bugpack/reveal', { method: 'POST', body: JSON.stringify({ path: wrap.dataset.packPath }) });
+    } catch (e) { toast('打开目录失败：' + e.message, true); }
+  };
+}
+const bugBtn = $('#bugBtn');
+if (bugBtn) bugBtn.onclick = openBugpack;
+</script>
+</body>
+</html>

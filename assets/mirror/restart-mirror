@@ -1,0 +1,574 @@
+#!/usr/bin/env bash
+# restart-mirror — 一键重启 iOS + Android 实机投屏与操作台
+#
+#   restart-mirror            # 自动：只修坏的一端；两端都健康就立即返回
+#   restart-mirror --ios      # 只处理 iOS（幂等：活着的组件不动）
+#   restart-mirror --android  # 只处理 Android
+#   restart-mirror --both     # 两端都处理
+#   restart-mirror --force    # 强制重建会话（默认两端，可配 --ios/--android）
+#
+# 两端并行修复；活着的组件不动，坏的才重建。
+# 操作台地址会打印在最后（http://127.0.0.1:8899/?k=<token>），点按/滑动/打字都能用。
+# iOS 隧道需要 root，脚本会向你索要一次 sudo 密码（这是唯一必须人工介入的点）。
+
+set -uo pipefail
+
+# ---------- 常量 ----------
+HTTP_PORT=8899
+IOS_PORT=4723
+AND_PORT=4724
+IPROXY_PORT=8100
+TUNNEL_REGISTRY=42314
+
+RUNTIME=/private/tmp
+STASH=$HOME/.mirror
+LOGDIR=$RUNTIME/mirror-logs
+
+# 本机配置由 `mirror_bootstrap.py install` 生成，可手改；没有就跑自动发现。
+[ -f "$STASH/mirror.env" ] && . "$STASH/mirror.env"
+
+PY=${MIRROR_PY:-$(command -v python3.14 || command -v python3)}
+APPIUM=${MIRROR_APPIUM:-$(command -v appium || true)}
+IPROXY=${MIRROR_IPROXY:-$(command -v iproxy || true)}
+NODE=${MIRROR_NODE:-$(command -v node || true)}
+ANDROID_HOME_DIR=${MIRROR_ANDROID_HOME:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
+ADB=${MIRROR_ADB:-$ANDROID_HOME_DIR/platform-tools/adb}
+
+# ---------- 设备与依赖发现 ----------
+# 任何一项都可以在 ~/.mirror/mirror.env 里用 MIRROR_* 覆盖（多设备、特殊安装路径时用）。
+_devjson() {   # 拉一份临时的 devicectl 设备 JSON，打印其路径
+  local tmp
+  tmp=$(mktemp "${TMPDIR:-/tmp}/mirror-dev.XXXXXX") || return 1
+  if ! xcrun devicectl list devices --json-output "$tmp" >/dev/null 2>&1; then
+    rm -f "$tmp"; return 1
+  fi
+  printf '%s\n' "$tmp"
+}
+
+discover_ios_udid() {
+  command -v xcrun >/dev/null 2>&1 || return 0
+  local f; f=$(_devjson) || return 0
+  "$PY" - "$f" <<'PYEOF'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit()
+for x in d.get("result", {}).get("devices", []):
+    h = x.get("hardwareProperties") or {}
+    c = x.get("connectionProperties") or {}
+    if h.get("udid") and c.get("pairingState") == "paired":
+        print(h["udid"])
+        break
+PYEOF
+  rm -f "$f"
+}
+
+discover_ios_version() {   # discover_ios_version <udid>
+  [ -n "${1:-}" ] || return 0
+  command -v xcrun >/dev/null 2>&1 || return 0
+  local f; f=$(_devjson) || return 0
+  "$PY" - "$f" "$1" <<'PYEOF'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit()
+for x in d.get("result", {}).get("devices", []):
+    h = x.get("hardwareProperties") or {}
+    p = x.get("deviceProperties") or {}
+    if h.get("udid") == sys.argv[2] and p.get("osVersionNumber"):
+        print(p["osVersionNumber"])
+        break
+PYEOF
+  rm -f "$f"
+}
+
+discover_android_serial() {
+  [ -x "$ADB" ] || return 0
+  "$ADB" start-server >/dev/null 2>&1
+  "$ADB" devices | awk 'NR>1 && $2=="device" {print $1; exit}'
+}
+
+find_tunnel_script() {
+  local p root
+  root=$(npm root -g 2>/dev/null || true)
+  for p in \
+    "$HOME/.appium/node_modules/appium-xcuitest-driver/node_modules/appium-ios-remotexpc/scripts/tunnel-creation.mjs" \
+    "$root/appium/node_modules/appium-xcuitest-driver/node_modules/appium-ios-remotexpc/scripts/tunnel-creation.mjs" \
+    "$root/appium-ios-remotexpc/scripts/tunnel-creation.mjs"
+  do
+    [ -n "$p" ] && [ -f "$p" ] && { printf '%s\n' "$p"; return; }
+  done
+  find "$HOME/.appium" ${root:+"$root"} -maxdepth 8 -name tunnel-creation.mjs 2>/dev/null | head -1
+}
+
+UDID_IOS=${MIRROR_UDID_IOS:-$(discover_ios_udid)}
+UDID_AND=${MIRROR_UDID_AND:-$(discover_android_serial)}
+# 无线地址（192.168.x.x:5555）在 adb server 重启、手机息屏后都会掉连接，
+# 每次启动先接回来，后面 android_ready 才判断得准。
+case "$UDID_AND" in
+  *:*) "$ADB" start-server >/dev/null 2>&1; "$ADB" connect "$UDID_AND" >/dev/null 2>&1 ;;
+esac
+# 配的是无线地址、但它掉线而 USB 上正好只有另一台在线设备时，退回 USB 那台。
+# 否则一次掉线会让整轮重启判定「设备不可用」，明明线还插着却起不来；只有唯一
+# 一台在线设备才退，避免多台手机时挑错目标。
+if [ -n "$UDID_AND" ] && ! "$ADB" devices 2>/dev/null | grep -q "^$UDID_AND[[:space:]]*device"; then
+  _online=$("$ADB" devices 2>/dev/null | sed -n '2,$p' | awk '$2=="device"{print $1}')
+  if [ -n "$_online" ] && [ "$(printf '%s\n' "$_online" | wc -l | tr -d ' ')" = "1" ] && [ "$_online" != "$UDID_AND" ]; then
+    echo "配置的 Android 设备 $UDID_AND 不在线，改用 USB 上的 $_online" >&2
+    UDID_AND=$_online
+  fi
+fi
+IOS_VERSION=${MIRROR_IOS_VERSION:-$(discover_ios_version "$UDID_IOS")}
+TUNNEL_SCRIPT=${MIRROR_TUNNEL_SCRIPT:-$(find_tunnel_script)}
+
+# App 标识（默认示例 App；别的项目用 mirror.env 覆盖）
+IOS_BUNDLE=${MIRROR_IOS_BUNDLE:-com.example.app}
+AND_PACKAGE=${MIRROR_AND_PACKAGE:-com.example.app}
+AND_ACTIVITY=${MIRROR_AND_ACTIVITY:-com.example.app/com.example.app.MainActivity}
+
+# WDA：xcuitest driver 的 lib 目录、runner bundle 前缀（自建 WDA 时在 mirror.env 改）
+WDA_LIB=${MIRROR_WDA_LIB:-$HOME/.appium/node_modules/appium-xcuitest-driver/build/lib}
+WDA_RUNNER=${MIRROR_WDA_RUNNER:-com.facebook.WebDriverAgentRunner}
+
+PAGE=both_live.html
+SERVER=mirror_server.py
+IPAGE=interact.html
+CAPS_IOS=caps_ios_wdaurl.json
+CAPS_AND=caps_and.json
+KEEPALIVE=wda_keepalive.mjs
+SID_IOS=sid.txt
+SID_IOS_ALT=sid_ios.txt
+SID_AND=sid_and.txt
+
+FORCE=0
+MODE=auto   # auto | ios | android | both
+DO_IOS=0
+DO_AND=0    # auto 模式下健康检查后再决定；显式 --ios/--android/--both 直接置位
+
+for a in "$@"; do
+  case "$a" in
+    --force)   FORCE=1 ;;
+    --ios)     MODE=ios ;;
+    --android) MODE=android ;;
+    --both)    MODE=both ;;
+    --auto)    MODE=auto ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    *) echo "未知参数: $a"; exit 2 ;;
+  esac
+done
+
+# ---------- 输出 ----------
+c_ok=$'\033[32m'; c_bad=$'\033[31m'; c_warn=$'\033[33m'; c_dim=$'\033[2m'; c_0=$'\033[0m'
+FAIL=0
+ok()   { printf '%s✔%s %s\n' "$c_ok" "$c_0" "$*"; }
+bad()  { FAIL=$((FAIL+1)); printf '%s✗%s %s\n' "$c_bad" "$c_0" "$*"; }
+warn() { printf '%s!%s %s\n' "$c_warn" "$c_0" "$*"; }
+info() { printf '%s  %s%s\n' "$c_dim" "$*" "$c_0"; }
+step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
+
+# ---------- 工具 ----------
+listening() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+
+http_code() { curl -s --max-time "${2:-5}" -o /dev/null -w '%{http_code}' "$1" 2>/dev/null || echo 000; }
+
+jget() { # jget <key-path>，从 stdin 读 JSON
+  "$PY" -c 'import sys,json
+try: d=json.load(sys.stdin)
+except Exception: print(""); sys.exit()
+for k in sys.argv[1].split("."):
+    if isinstance(d,dict): d=d.get(k,"")
+    else: d=""; break
+print(d if d is not None else "")' "$1" 2>/dev/null
+}
+
+wait_for() { # wait_for <秒> <描述> <命令...>
+  local n=$1 desc=$2; shift 2
+  for _ in $(seq 1 "$n"); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+write_caps() {
+  # 用当前发现的设备生成 Appium capabilities，写到 ~/.mirror（ensure_stash 再同步到运行时）。
+  # 按端独立生成：只有 Android 的机器不会因为没 iPhone 而拿不到 caps。
+  mkdir -p "$STASH"
+  MIRROR_CAPS_DIR="$STASH" \
+  MIRROR_UDID_IOS="$UDID_IOS" MIRROR_IOS_VERSION="$IOS_VERSION" MIRROR_IOS_BUNDLE="$IOS_BUNDLE" \
+  MIRROR_UDID_AND="$UDID_AND" MIRROR_AND_PACKAGE="$AND_PACKAGE" MIRROR_AND_ACTIVITY="$AND_ACTIVITY" \
+  "$PY" - <<'PYEOF'
+import json, os, pathlib
+e = os.environ
+d = pathlib.Path(e["MIRROR_CAPS_DIR"])
+if e.get("MIRROR_UDID_IOS"):
+    ios = {
+        "platformName": "iOS",
+        "appium:automationName": "XCUITest",
+        "appium:udid": e["MIRROR_UDID_IOS"],
+        "appium:webDriverAgentUrl": "http://127.0.0.1:8100",
+        "appium:bundleId": e["MIRROR_IOS_BUNDLE"],
+        "appium:noReset": True,
+        "appium:useJSONSource": True,
+        "appium:screenshotSettings": {"quality": 50},
+        "appium:newCommandTimeout": 0,
+    }
+    if e.get("MIRROR_IOS_VERSION"):
+        ios["appium:platformVersion"] = e["MIRROR_IOS_VERSION"]
+    (d / "caps_ios_wdaurl.json").write_text(json.dumps({"capabilities": {"alwaysMatch": ios}}, ensure_ascii=False))
+if e.get("MIRROR_UDID_AND"):
+    andcaps = {
+        "platformName": "Android",
+        "appium:automationName": "UiAutomator2",
+        "appium:udid": e["MIRROR_UDID_AND"],
+        "appium:appPackage": e["MIRROR_AND_PACKAGE"],
+        "appium:appActivity": e["MIRROR_AND_ACTIVITY"],
+        "appium:noReset": True,
+        "appium:skipAppLaunch": True,
+        "appium:newCommandTimeout": 0,
+        "appium:adbExecTimeout": 120000,
+    }
+    (d / "caps_and.json").write_text(json.dumps({"capabilities": {"alwaysMatch": andcaps}}, ensure_ascii=False))
+PYEOF
+}
+
+ensure_stash() {
+  mkdir -p "$STASH" "$LOGDIR"
+  # ~/.mirror 是安装源（mirror_bootstrap.py install 更新它），/private/tmp 只是运行副本。
+  # 两边都有时必须以 STASH 为准，否则升级完 restart 仍跑旧文件；只有老安装
+  # 那种「RUNTIME 有、STASH 没有」才反向补一次。
+  for f in "$PAGE" "$SERVER" "$IPAGE" "$KEEPALIVE"; do
+    if [ -f "$STASH/$f" ]; then
+      cp "$STASH/$f" "$RUNTIME/$f"
+    elif [ -f "$RUNTIME/$f" ]; then
+      cp "$RUNTIME/$f" "$STASH/$f"
+    fi
+  done
+  # caps 由 write_caps 每次重算，运行时那份直接覆盖，避免拿旧设备的 udid 建会话
+  for f in "$CAPS_IOS" "$CAPS_AND"; do
+    [ -f "$STASH/$f" ] && cp "$STASH/$f" "$RUNTIME/$f"
+  done
+  if [ ! -f "$RUNTIME/$PAGE" ]; then
+    warn "找不到 $PAGE（$RUNTIME 和 ~/.mirror 都没有）——投屏页无法提供，但会话仍会建立"
+  fi
+}
+
+mirror_ok() { [ "$(http_code "http://127.0.0.1:$HTTP_PORT/api/ping")" = "200" ]; }
+
+ensure_http_server() {
+  step "投屏 + 操作服务 ($HTTP_PORT)"
+  if listening $HTTP_PORT; then
+    if mirror_ok; then ok "已在运行"; return; fi
+    warn "端口被旧的投屏服务占用，切换成操作台"
+    pkill -f "http.server $HTTP_PORT" 2>/dev/null
+    pkill -f "mirror_server.py" 2>/dev/null
+    sleep 1
+  fi
+  local srv="$RUNTIME/$SERVER"; [ -f "$srv" ] || srv="$STASH/$SERVER"
+  # 后台常驻统一写法：子 shell 直接 exec 成目标进程（不留中间 bash），三个 fd 全指向 log/dev/null。
+  # 否则 `restart-mirror | tail` 的管道会被这个常驻子进程一直攥着，调用方永远等不到 EOF。
+  ( cd "$RUNTIME" && exec nohup "$PY" "$srv" --port $HTTP_PORT > "$LOGDIR/http.log" 2>&1 </dev/null ) &
+  if wait_for 15 "mirror" mirror_ok; then
+    ok "已启动"
+    local tk=""; [ -f "$STASH/token" ] && tk=$(tr -d '\r\n' < "$STASH/token")
+    info "操作台 http://127.0.0.1:$HTTP_PORT/?k=$tk"
+  else
+    bad "启动失败，见 $LOGDIR/http.log"
+  fi
+}
+
+appium_ready() { [ "$(http_code "http://127.0.0.1:$1/status")" = "200" ]; }
+
+ensure_appium() { # ensure_appium <port> <label> [env...]
+  local port=$1 label=$2; shift 2
+  step "Appium $label ($port)"
+  if listening $port; then
+    if appium_ready $port; then ok "已在运行"; return; fi
+    warn "端口在但不响应，重启"
+    pkill -f "appium --port $port" 2>/dev/null; sleep 2
+  fi
+  # --address 127.0.0.1：Appium 默认监听所有网卡，裸奔时同网段任何人不用 token 就能操作手机。
+  ( cd "$RUNTIME" && exec env "$@" nohup "$APPIUM" --address 127.0.0.1 --port "$port" --base-path / --allow-cors > "$LOGDIR/appium-$port.log" 2>&1 </dev/null ) &
+  if wait_for 20 "appium" appium_ready $port; then
+    ok "已启动"
+  else
+    bad "启动失败，见 $LOGDIR/appium-$port.log"
+  fi
+}
+
+# ---------- Android ----------
+android_ready() { "$ADB" devices | sed -n '2,$p' | grep -q "^$UDID_AND[[:space:]]*device"; }
+
+ensure_android_device() {
+  step "Android 设备"
+  if [ -z "$UDID_AND" ]; then
+    bad "没有找到 Android 设备：adb devices 为空。插上手机开 USB 调试，或在 ~/.mirror/mirror.env 指定 MIRROR_UDID_AND"
+    return 1
+  fi
+  "$ADB" start-server >/dev/null 2>&1
+  if android_ready; then ok "$UDID_AND 已连接"; return 0; fi
+  case "$UDID_AND" in
+    *:*)
+      # 无线：最常见就是 adb server 重启或手机休眠掉线，先重连一次再等
+      warn "无线连接断了，重连 $UDID_AND"
+      "$ADB" connect "$UDID_AND" >/dev/null 2>&1 ;;
+  esac
+  # 可能是 USB 刚插上还没枚举
+  wait_for 8 "adb" android_ready && { ok "$UDID_AND 已连接"; return 0; }
+  case "$UDID_AND" in
+    *:*) bad "连不上 $UDID_AND —— 确认手机和 Mac 在同一个 Wi-Fi、手机没换网络；无线调试没开的话插 USB 跑 mirror_ctl.py wifi on" ;;
+    *)   bad "找不到 $UDID_AND —— 把手机插上 USB 并打开「USB 调试」后重跑" ;;
+  esac
+  return 1
+}
+
+session_alive() { # session_alive <port> <sid>
+  [ -n "$2" ] && [ "$(http_code "http://127.0.0.1:$1/session/$2/screenshot" 20)" = "200" ]
+}
+
+drop_session() { # drop_session <port> <sid> —— 一个 Appium 只允许一个活会话，建新的前要先删旧的
+  [ -n "$2" ] || return 0
+  curl -s --max-time 20 -X DELETE "http://127.0.0.1:$1/session/$2" >/dev/null 2>&1
+  sleep 1
+}
+
+new_session() { # new_session <port> <caps-file> -> 打印 sid
+  curl -s --max-time 180 -X POST "http://127.0.0.1:$1/session" \
+       -H 'Content-Type: application/json' -d @"$2" | jget value.sessionId
+}
+
+android_clean_stale() {
+  # 上一轮会话没退干净时 UiAutomator 的 instrument 进程会占住设备，
+  # 新建会话就会报 "instrumentation process is not running"——建会话前先清掉。
+  "$ADB" -s "$UDID_AND" shell am force-stop io.appium.uiautomator2.server >/dev/null 2>&1
+  "$ADB" -s "$UDID_AND" shell am force-stop io.appium.uiautomator2.server.test >/dev/null 2>&1
+}
+
+ensure_android_session() {
+  step "Android 会话"
+  local sid=""
+  [ -f "$RUNTIME/$SID_AND" ] && sid=$(tr -d '\r\n' < "$RUNTIME/$SID_AND")
+  if [ "$FORCE" = 0 ] && session_alive $AND_PORT "$sid"; then
+    ok "复用现有会话 $sid"; return 0
+  fi
+  drop_session $AND_PORT "$sid"
+  android_clean_stale
+  sid=$(new_session $AND_PORT "$RUNTIME/$CAPS_AND")
+  if [ -z "$sid" ]; then
+    warn "首次建会话失败，清理残留 UiAutomator 后重试一次"
+    android_clean_stale; sleep 2
+    sid=$(new_session $AND_PORT "$RUNTIME/$CAPS_AND")
+  fi
+  if [ -z "$sid" ]; then bad "建会话失败，见 $LOGDIR/appium-$AND_PORT.log"; return 1; fi
+  printf '%s\n' "$sid" > "$RUNTIME/$SID_AND"
+  ok "新会话 $sid"
+}
+
+# ---------- iOS ----------
+tunnel_up() {
+  local n
+  n=$(curl -s --max-time 5 "http://localhost:$TUNNEL_REGISTRY/remotexpc/tunnels" 2>/dev/null | jget metadata.activeTunnels)
+  case "$n" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$n" -gt 0 ]
+}
+
+ensure_tunnel() {
+  step "iOS RemoteXPC 隧道"
+  if [ -z "$UDID_IOS" ]; then
+    bad "没有已配对的 iOS 设备（xcrun devicectl list devices 为空）。插线并在设备上信任这台 Mac，或在 ~/.mirror/mirror.env 指定 MIRROR_UDID_IOS"
+    return 1
+  fi
+  if tunnel_up; then ok "隧道已存在"; return 0; fi
+
+  # watchdog / 操作台自动修复都没有 TTY，sudo 必然失败；此时别平白把隧道进程
+  # 杀掉，直接给出可复制的一条命令，人工在终端补一次 sudo。
+  if [ "${MIRROR_NO_SUDO:-0}" = 1 ] || [ ! -t 0 ]; then
+    bad "iOS 隧道已断，需要一次 sudo。请在终端手动运行："
+    info "restart-mirror --ios"
+    return 1
+  fi
+
+  pkill -f 'tunnel-creation.mjs' 2>/dev/null; sleep 1
+
+  if [ ! -f "$TUNNEL_SCRIPT" ]; then bad "找不到隧道脚本 $TUNNEL_SCRIPT"; return 1; fi
+
+  echo "  需要 root 起隧道，请输入 sudo 密码："
+  if ! sudo -v; then bad "sudo 未通过，跳过 iOS"; return 1; fi
+
+  ( cd "$(dirname "$TUNNEL_SCRIPT")" && exec sudo nohup "$NODE" "$TUNNEL_SCRIPT" --udid "$UDID_IOS" \
+      > "$LOGDIR/tunnel.log" 2>&1 </dev/null ) &
+  if wait_for 60 "tunnel" tunnel_up; then ok "隧道已建立"; return 0; fi
+  bad "隧道 60s 内未建立，见 $LOGDIR/tunnel.log（常见原因：手机没解锁 / 开发者证书未信任）"
+  return 1
+}
+
+ensure_iproxy() {
+  step "iproxy ($IPROXY_PORT)"
+  if listening $IPROXY_PORT; then ok "已在运行"; return; fi
+  # -s 127.0.0.1：不加时 iproxy 会监听所有网卡（实测 *:8100），同网段任何人能直连 WDA 操作手机。
+  nohup "$IPROXY" -s 127.0.0.1 "$IPROXY_PORT:$IPROXY_PORT" > "$LOGDIR/iproxy.log" 2>&1 </dev/null &
+  if wait_for 10 "iproxy" listening $IPROXY_PORT; then ok "已启动"; else bad "启动失败"; fi
+}
+
+wda_up() { [ "$(http_code "http://127.0.0.1:$IPROXY_PORT/status")" = "200" ]; }
+
+ensure_wda() {
+  step "WebDriverAgent ($IPROXY_PORT)"
+  if wda_up; then ok "WDA 已就绪"; return 0; fi
+  if [ ! -f "$RUNTIME/$KEEPALIVE" ]; then bad "找不到 $KEEPALIVE"; return 1; fi
+  if [ -z "$NODE" ]; then bad "找不到 node（brew install node）"; return 1; fi
+  ( cd "$RUNTIME" && exec env MIRROR_WDA_LIB="$WDA_LIB" MIRROR_UDID_IOS="$UDID_IOS" \
+        MIRROR_IOS_VERSION="$IOS_VERSION" MIRROR_WDA_RUNNER="$WDA_RUNNER" \
+        nohup "$NODE" "$RUNTIME/$KEEPALIVE" > "$LOGDIR/wda.log" 2>&1 </dev/null ) &
+  if wait_for 90 "wda" wda_up; then ok "WDA 已起"; return 0; fi
+  bad "WDA 90s 内未就绪，见 $LOGDIR/wda.log"
+  return 1
+}
+
+# ---------- 健康探测（auto 模式） ----------
+# 只修坏的一端：一端健康时重建会话会让手机上正在看的页面闪断，代价比省下的
+# 几秒大得多。探针用 /window/rect 而不是截图——它不会触发一次渲染，坏设备上
+# 也能快速超时返回。
+sid_of() { [ -f "$RUNTIME/$1" ] && tr -d '\r\n' < "$RUNTIME/$1"; }
+
+session_ok_fast() { # <port> <sid>
+  [ -n "$2" ] && [ "$(http_code "http://127.0.0.1:$1/session/$2/window/rect" 8)" = "200" ]
+}
+
+ios_healthy() {
+  appium_ready $IOS_PORT && tunnel_up && wda_up && session_ok_fast $IOS_PORT "$(sid_of "$SID_IOS")"
+}
+
+android_healthy() {
+  appium_ready $AND_PORT && android_ready && session_ok_fast $AND_PORT "$(sid_of "$SID_AND")"
+}
+
+ensure_ios_session() {
+  step "iOS 会话"
+  local sid=""
+  [ -f "$RUNTIME/$SID_IOS" ] && sid=$(tr -d '\r\n' < "$RUNTIME/$SID_IOS")
+  if [ "$FORCE" = 0 ] && session_alive $IOS_PORT "$sid"; then
+    ok "复用现有会话 $sid"; printf '%s\n' "$sid" > "$RUNTIME/$SID_IOS_ALT"; return 0
+  fi
+  drop_session $IOS_PORT "$sid"
+  sid=$(new_session $IOS_PORT "$RUNTIME/$CAPS_IOS")
+  if [ -z "$sid" ]; then bad "建会话失败，见 $LOGDIR/appium-$IOS_PORT.log"; return 1; fi
+  printf '%s\n' "$sid" > "$RUNTIME/$SID_IOS"
+  printf '%s\n' "$sid" > "$RUNTIME/$SID_IOS_ALT"
+  ok "新会话 $sid"
+}
+
+# ---------- 收尾 ----------
+verify() {
+  step "验证"
+  local ios="" and=""
+  [ -f "$RUNTIME/$SID_IOS" ] && ios=$(tr -d '\r\n' < "$RUNTIME/$SID_IOS")
+  [ -f "$RUNTIME/$SID_AND" ] && and=$(tr -d '\r\n' < "$RUNTIME/$SID_AND")
+
+  local ci ca
+  if [ "$DO_IOS" = 1 ]; then
+    ci=$(http_code "http://127.0.0.1:$IOS_PORT/session/$ios/screenshot" 20)
+    [ "$ci" = "200" ] && ok "iOS     截图 OK  $ios" || bad "iOS     截图失败 ($ci)"
+  fi
+  if [ "$DO_AND" = 1 ]; then
+    ca=$(http_code "http://127.0.0.1:$AND_PORT/session/$and/screenshot" 20)
+    [ "$ca" = "200" ] && ok "Android 截图 OK  $and" || bad "Android 截图失败 ($ca)"
+  fi
+
+  if [ -f "$RUNTIME/$PAGE" ]; then
+    local pc; pc=$(http_code "http://127.0.0.1:$HTTP_PORT/$PAGE")
+    [ "$pc" = "200" ] && ok "投屏页  http://127.0.0.1:$HTTP_PORT/$PAGE" || bad "投屏页打不开 ($pc)"
+  fi
+  echo
+}
+
+# ---------- 每端修复链（并行跑，各自独立计数） ----------
+run_android() {
+  FAIL=0
+  ensure_appium $AND_PORT "Android" "ANDROID_HOME=$ANDROID_HOME_DIR" "ANDROID_SDK_ROOT=$ANDROID_HOME_DIR"
+  if ensure_android_device; then ensure_android_session; fi
+  [ "$FAIL" -eq 0 ]
+}
+
+run_ios() {
+  FAIL=0
+  ensure_appium $IOS_PORT "iOS"
+  if ensure_tunnel; then
+    ensure_iproxy
+    ensure_wda && ensure_ios_session
+  fi
+  [ "$FAIL" -eq 0 ]
+}
+
+# ---------- main ----------
+echo "实机投屏一键重启  $(date '+%F %T')"
+[ -n "$PY" ] || { echo "找不到 python3，装一个再跑（brew install python）"; exit 2; }
+write_caps
+ensure_stash
+ensure_http_server
+
+case "$MODE" in
+  ios)     DO_IOS=1 ;;
+  android) DO_AND=1 ;;
+  both)    DO_IOS=1; DO_AND=1 ;;
+esac
+
+if [ "$MODE" = auto ]; then
+  if [ "$FORCE" = 1 ]; then
+    DO_IOS=1; DO_AND=1
+  else
+    step "健康检查"
+    if [ -z "$UDID_AND" ]; then
+      info "没有 Android 设备，跳过"
+    elif android_healthy; then
+      ok "Android 在线，跳过（--android/--both 可强制处理）"
+    else
+      DO_AND=1
+    fi
+    if [ -z "$UDID_IOS" ]; then
+      info "没有已配对的 iPhone，跳过"
+    elif ios_healthy; then
+      ok "iOS 在线，跳过（--ios/--both 可强制处理）"
+    else
+      DO_IOS=1
+    fi
+    if [ "$DO_IOS" = 0 ] && [ "$DO_AND" = 0 ]; then
+      echo
+      ok "两端都在线，无需重启"
+      exit 0
+    fi
+  fi
+fi
+
+# 两端并行：Android 通常会先好后等 iOS 的 WDA，串行时 iOS 的等待纯属浪费。
+# 两端同时跑时给每行加 [iOS]/[安卓] 前缀——两边的步骤标题会交错，不打标签
+# 分不清「隧道已存在」这类不带主语的行属于哪一端。退出码经临时文件回传，
+# 因为管道里 wait 拿到的是 sed 的状态。
+RC_AND=0; RC_IOS=0
+if [ "$DO_AND" = 1 ] && [ "$DO_IOS" = 1 ]; then
+  RC_AND_F=$(mktemp "${TMPDIR:-/tmp}/mirror-rc-a.XXXXXX")
+  RC_IOS_F=$(mktemp "${TMPDIR:-/tmp}/mirror-rc-i.XXXXXX")
+  ( run_android; echo $? > "$RC_AND_F" ) 2>&1 | sed 's/^/[安卓] /' & PID_AND=$!
+  ( run_ios;     echo $? > "$RC_IOS_F" ) 2>&1 | sed 's/^/[iOS] /'  & PID_IOS=$!
+  wait "$PID_AND" || true
+  wait "$PID_IOS" || true
+  RC_AND=$(cat "$RC_AND_F" 2>/dev/null); [ -n "$RC_AND" ] || RC_AND=1
+  RC_IOS=$(cat "$RC_IOS_F" 2>/dev/null); [ -n "$RC_IOS" ] || RC_IOS=1
+  rm -f "$RC_AND_F" "$RC_IOS_F"
+elif [ "$DO_AND" = 1 ]; then
+  run_android; RC_AND=$?
+elif [ "$DO_IOS" = 1 ]; then
+  run_ios; RC_IOS=$?
+fi
+[ "$RC_AND" -ne 0 ] && FAIL=$((FAIL + 1))
+[ "$RC_IOS" -ne 0 ] && FAIL=$((FAIL + 1))
+
+verify
+if [ "$FAIL" -eq 0 ]; then
+  ok "全部就绪"
+else
+  warn "有 $FAIL 项未就绪，见上面的 ✗"
+fi
+exit 0

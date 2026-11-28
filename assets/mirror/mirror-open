@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# mirror-open.sh — 一条命令打开实机操作台（token 自动带上，不用手输）
+#
+#   mirror-open              # 本机默认浏览器直接打开，两端都显示
+#   mirror-open --ios        # 只看/只操作 iPhone
+#   mirror-open --android    # 只看/只操作 Android
+#   mirror-open --print      # 只打印带 token 的地址，不打开（远程/别的设备用）
+#
+# 地址里的 token 等同密码（能把动作打到已登录的手机上）：--print 出来的东西
+# 只贴到自己的终端里用，别进聊天、别进文档、别提交。页面打开后会把地址栏里的
+# token 抹掉再写回历史记录，所以浏览器历史里不留 token。
+
+set -uo pipefail
+
+PORT=${MIRROR_HTTP_PORT:-8899}
+TOKEN_FILE=$HOME/.mirror/token
+SIDES=""
+PRINT=0
+
+for a in "$@"; do
+  case "$a" in
+    --print)   PRINT=1 ;;
+    --ios)     SIDES="ios" ;;
+    --android) SIDES="android" ;;
+    --both)    SIDES="" ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    *) echo "未知参数: $a"; exit 2 ;;
+  esac
+done
+
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "http://127.0.0.1:$PORT/api/ping" 2>/dev/null || echo 000)
+if [ "$code" != "200" ]; then
+  echo "✗ 网关没在跑（http://127.0.0.1:$PORT/api/ping -> $code）"
+  echo "  先跑：restart-mirror"
+  exit 1
+fi
+
+if [ ! -f "$TOKEN_FILE" ]; then
+  echo "✗ 找不到 $TOKEN_FILE（首次运行 mirror_server 会自动生成）"
+  exit 1
+fi
+tok=$(tr -d '\r\n' < "$TOKEN_FILE")
+[ -n "$tok" ] || { echo "✗ token 文件是空的"; exit 1; }
+
+url="http://127.0.0.1:$PORT/?k=$tok"
+[ -n "$SIDES" ] && url="$url&sides=$SIDES"
+
+if [ "$PRINT" = 1 ]; then
+  printf '%s\n' "$url"
+  exit 0
+fi
+
+# 远程场景（浏览器不在这台 Mac 上）：先把隧道建起来再打开页面
+if ! open "$url" 2>/dev/null; then
+  echo "✗ 打不开浏览器。远程请先在本机执行："
+  echo "    ssh -N -L $PORT:127.0.0.1:$PORT <用户名>@<这台 Mac 的地址>"
+  echo "  然后 mirror-open --print 拿到地址，在你自己浏览器里打开"
+  exit 1
+fi
+echo "✔ 已在浏览器打开操作台（$PORT 端口${SIDES:+，只显示 $SIDES}）"

@@ -1,0 +1,6 @@
+# 运行期文件含凭据（登录态 token、测试账号/钱包地址），不要随包发出、不要进仓库。
+flows.jsonl
+presets.json
+*.log
+__pycache__/
+*.pyc

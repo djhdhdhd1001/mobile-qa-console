@@ -48,7 +48,7 @@ restart-mirror                          # 启动服务端
 
 ```bash
 scripts/mirror_ctl.py doctor            # 体检：两端各自能不能跑通
-# 浏览器打开 http://127.0.0.1:8899/?k=$(cat ~/.mirror/token)
+# 浏览器打开 http://127.0.0.1:8899/，在顶部粘贴 token 点「授权」（或直接打开 http://127.0.0.1:8899/?k=$(cat ~/.mirror/token)）
 scripts/app_capture.py start            # 起抓包（HTTPS 需设备一次性信任 CA）
 scripts/app_capture.py rule add --path /api/v1/example --mock-status 500 --mock-body '{"code":500}'
 scripts/bitrise_install.py --url <public-install-page URL>   # 下包并装到设备

@@ -54,7 +54,7 @@
   .dot.ok{background:var(--ok);box-shadow:0 0 8px rgba(62,207,142,.55)}
   .dot.bad{background:var(--bad)}
   .dot.warn{background:var(--warn);box-shadow:0 0 8px rgba(240,181,84,.5)}
-  .bar b{font-weight:600;font-size:13px}
+  .bar b{font-weight:600;font-size:13px;white-space:nowrap;flex:none}
   .bar .sid{color:var(--dim);font-size:11px;font-family:ui-monospace,Menlo,monospace}
   .bar .stat{margin-left:auto;color:var(--dim);font-size:11px;font-family:ui-monospace,Menlo,monospace}
   .stage{flex:1;min-height:0;display:flex;padding:8px;position:relative;overflow:auto}
@@ -106,6 +106,14 @@
   .pill{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border:1px solid var(--line);
     border-radius:999px;font-size:12px;color:var(--dim);background:#0d1217;white-space:nowrap;transition:color .15s,border-color .15s}
   .pill .dot{width:7px;height:7px;background:var(--dim)}
+  /* 页内贴 token：第一次用不用再手动拼 ?k= 链接；没 token 时才显示 */
+  .tokenbox{display:inline-flex;gap:6px;align-items:center}
+  .tokenbox[hidden]{display:none}
+  .tokenbox input{width:210px;background:#0d1217;border:1px solid var(--line);border-radius:8px;
+    color:var(--fg);padding:5px 9px;font-size:12px;outline:none;font-family:inherit}
+  .tokenbox input:focus{border-color:var(--accent)}
+  .tokenbox button{padding:5px 12px;font-size:12px;border-radius:8px;background:var(--accent);
+    color:#06231f;border:1px solid var(--accent);font-weight:600;cursor:pointer}
   .pill.ok{border-color:rgba(62,207,142,.5);color:var(--ok)}
   .pill.ok .dot{background:var(--ok);box-shadow:0 0 8px rgba(62,207,142,.55)}
   .pill.warn{border-color:rgba(240,181,84,.5);color:var(--warn)}
@@ -156,6 +164,7 @@
   .presets .pempty{padding:10px 4px 4px;font-size:11.5px;color:var(--dim);line-height:1.7}
 
   /* ---- 接口流量面板 ---- */
+  .pane.flows .bar{flex-wrap:wrap}
   .ffilter{flex:1;min-width:80px;background:#0d1217;border:1px solid var(--line);border-radius:8px;
     color:var(--fg);padding:5px 9px;font-size:12px;outline:none;font-family:inherit}
   .ffilter:focus{border-color:var(--accent)}
@@ -270,6 +279,13 @@
   .errbox .errbtn{padding:8px 20px;font-size:13px;font-weight:600;border-radius:8px;
                   background:var(--accent);color:#06231f;border:1px solid var(--accent)}
   .errbox .errbtn:hover{filter:brightness(1.08)}
+  /* 画面空状态：没取到第一帧之前盖住裂图图标；有画面或报错时由 JS 藏起 */
+  .stageempty{position:absolute;inset:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+          gap:8px;padding:16px;border-radius:8px;background:rgba(8,12,16,.82);backdrop-filter:blur(2px);z-index:3;
+          color:var(--dim);font-size:12px;text-align:center;pointer-events:none}
+  .stageempty[hidden]{display:none}
+  .stageempty b{color:var(--fg);font-size:14px}
+  .stageempty span{max-width:90%;line-height:1.6}
   /* 空状态：一行主标题 + 一行小字，细节放 title */
   .fempty{padding:16px 12px;color:var(--dim);font-size:12px;line-height:1.7}
   .fempty .fetitle{font-size:13px;color:var(--text);font-weight:600;margin-bottom:2px}
@@ -332,6 +348,7 @@
 <header>
   <h1>实机操作台</h1>
   <span class="pill" id="pill"><span class="dot"></span><span id="pillText">连接中…</span></span>
+  <span class="tokenbox" id="tokenBox" hidden><input id="tokenInput" type="password" placeholder="粘贴 token 授权" autocomplete="off"><button id="tokenBtn" type="button">授权</button></span>
   <button class="pin" id="pinBtn" title="钉住操作台：把整个页面移进 Chrome/Edge 的置顶小窗，浏览器窗口随之收起；切到 Slack、Jira、终端等其他应用也一直看得见，再点一次或点小窗的 × 窗口自动放回">📌 钉住</button>
   <span class="pipsizes" id="pipSizes" title="置顶小窗的尺寸预设：拖动小窗右下角的把手也能自由调整（Chrome 限制最大约屏幕面积的四分之一）">
     <button data-pipsize="s" title="小窗尺寸：小">小</button>
@@ -361,7 +378,7 @@
         <button class="mini" data-shot="ios" title="截图：把当前画面存成 PNG 到 ~/.mirror/shots/，并复制到 Mac 剪贴板（Cmd+V 直接粘贴图片）">📷</button>
         <button class="mini rec" data-rec="ios" title="录制屏幕：把操作过程录成 MP4 存到 ~/.mirror/recordings/（点开始时会问要不要声音；再点一次停止；关掉本页也会继续录）">⏺ 录制</button>
       </div>
-      <div class="stage"><img alt="iPhone 画面"><div class="errbox" hidden><div class="errtxt"></div><button class="errbtn">⟳ 重新连接</button></div></div>
+      <div class="stage"><img alt="iPhone 画面"><div class="errbox" hidden><div class="errtxt"></div><button class="errbtn">⟳ 重新连接</button></div><div class="stageempty" hidden><b>未连接设备</b><span>接好真机并点「⟳ 重连」，画面会出现在这里</span></div></div>
       <div class="controls">
         <input type="text" placeholder="给焦点输入框打字…" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button class="send primary">发送</button>
@@ -436,7 +453,7 @@
         <button class="mini" data-shot="android" title="截图：把当前画面存成 PNG 到 ~/.mirror/shots/，并复制到 Mac 剪贴板（Cmd+V 直接粘贴图片）">📷</button>
         <button class="mini rec" data-rec="android" title="录制屏幕：把操作过程录成 MP4 存到 ~/.mirror/recordings/（点开始时会问要不要声音；再点一次停止；关掉本页也会继续录）">⏺ 录制</button>
       </div>
-      <div class="stage"><img alt="Android 画面"><div class="errbox" hidden><div class="errtxt"></div><button class="errbtn">⟳ 重新连接</button></div></div>
+      <div class="stage"><img alt="Android 画面"><div class="errbox" hidden><div class="errtxt"></div><button class="errbtn">⟳ 重新连接</button></div><div class="stageempty" hidden><b>未连接设备</b><span>接好真机并点「⟳ 重连」，画面会出现在这里</span></div></div>
       <div class="controls">
         <input type="text" placeholder="给焦点输入框打字…" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button class="send primary">发送</button>
@@ -600,7 +617,7 @@ function updatePill() {
   let cls = 'bad', msg, h = '点击=点按，拖动=滑动；下方每端的接口面板可看请求/响应并打断点改参数';
   if (st.includes('auth')) {
     msg = '需要 token';
-    h = '打开 /?k=<token> 授权（token 在 Mac 上 ~/.mirror/token），浏览器记住后不用再输';
+    h = '在顶部粘贴 token 点「授权」（token 在 Mac 上 ~/.mirror/token），浏览器记住后不用再输';
   } else if (st.every(v => v === 'ok')) {
     cls = 'ok';
     msg = '可远程操作 · ' + SIDES.map(s => SIDE_NAME[s]).join(' + ');
@@ -620,8 +637,24 @@ function updatePill() {
   $('#pill').className = 'pill ' + cls;
   $('#pillText').textContent = msg;
   $('#hint').textContent = h;
+  const tb = $('#tokenBox');
+  if (tb) tb.hidden = !st.includes('auth');
 }
 updatePill();
+
+// 页内贴 token：免得第一次用还要手动拼 ?k= 链接；存进 localStorage 后刷新即生效
+(function bindTokenBox() {
+  const input = $('#tokenInput'), btn = $('#tokenBtn');
+  if (!input || !btn) return;
+  const go = () => {
+    const v = input.value.trim();
+    if (!v) { toast('先粘贴 token', true); return; }
+    try { localStorage.setItem('mirrorToken', v); } catch (e) {}
+    location.reload();
+  };
+  btn.onclick = go;
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+})();
 
 async function api(path, opts = {}) {
   const r = await fetch(path, {
@@ -651,6 +684,21 @@ document.querySelectorAll('.pane[data-side]').forEach(pane => {
   const errbox = pane.querySelector('.errbox');
   const errtxt = pane.querySelector('.errtxt');
   const errbtn = pane.querySelector('.errbtn');
+  const stageempty = pane.querySelector('.stageempty');
+  const emptyTitle = stageempty ? stageempty.querySelector('b') : null;
+  const emptySub = stageempty ? stageempty.querySelector('span') : null;
+  // 没画面时显示空状态（代替裂图图标）；没 token 时改提示去顶部授权
+  const updateEmpty = () => {
+    if (!stageempty) return;
+    const hasImg = !!img.getAttribute('src');
+    const errShown = errbox && !errbox.hidden;
+    stageempty.hidden = hasImg || errShown;
+    if (!stageempty.hidden) {
+      const needAuth = SIDE_STATE[side] === 'auth';
+      if (emptyTitle) emptyTitle.textContent = needAuth ? '需要先授权' : '未连接设备';
+      if (emptySub) emptySub.textContent = needAuth ? '在顶部粘贴 token，点「授权」' : '接好真机并点「⟳ 重连」，画面会出现在这里';
+    }
+  };
   let lastUrl = null, busy = false, wasDead = false, deadN = 0;
   // 操作之后立刻补一帧：否则画面要等下一个 700ms 周期、再等一帧抓完才变，
   // 慢到看起来像「点了没反应」，同步重放更是看不出发生过。
@@ -674,8 +722,9 @@ document.querySelectorAll('.pane[data-side]').forEach(pane => {
     if (!errbox) return;
     errtxt.textContent = msg;
     errbox.hidden = false;
+    updateEmpty();
   };
-  const hideErr = () => { if (errbox) errbox.hidden = true; };
+  const hideErr = () => { if (errbox) errbox.hidden = true; updateEmpty(); };
   if (errbtn) {
     errbtn.onclick = async () => {
       errbtn.disabled = true;
@@ -691,6 +740,7 @@ document.querySelectorAll('.pane[data-side]').forEach(pane => {
       }
     };
   }
+  updateEmpty();
 
   // ---- 取图循环 ----
   (async function loop() {
@@ -701,7 +751,7 @@ document.querySelectorAll('.pane[data-side]').forEach(pane => {
         const r = await fetch(`/api/${side}/shot`, { headers: { 'X-K': TOKEN } });
         if (r.status === 401) {
           if (TOKEN) { TOKEN = ''; try { localStorage.removeItem('mirrorToken'); } catch (e) {} }
-          SIDE_STATE[side] = 'auth'; updatePill();
+          SIDE_STATE[side] = 'auth'; updatePill(); updateEmpty();
           dot.className = 'dot bad'; stat.textContent = 'token 无效';
           await sleep(2000); busy = false; continue;
         }
@@ -715,6 +765,7 @@ document.querySelectorAll('.pane[data-side]').forEach(pane => {
         if (lastUrl) URL.revokeObjectURL(lastUrl);
         lastUrl = url;
         img.src = url;
+        updateEmpty();
         if (wasDead) {           // 自动修复后恢复：刷新会话号，别停在旧 sid 上
           wasDead = false;
           api(`/api/${side}/info`)

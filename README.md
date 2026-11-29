@@ -4,7 +4,9 @@
 通过浏览器操作台远程看屏点按、再用 mitmproxy 抓包并改写接口流量来构造测试前置态。
 只碰本机测试机，不碰生产设备。
 
-本包为修订副本（0.2.0），原作者版本号未确认；改动见 `CHANGELOG.md`。
+在线演示（界面预览，无后端、画面区显示未连接设备）：https://djhdhdhd1001.github.io/mobile-qa-console/assets/mirror/interact.html
+
+本包为修订副本（0.2.1），原作者版本号未确认；改动见 `CHANGELOG.md`。
 
 ## 四条链路
 
